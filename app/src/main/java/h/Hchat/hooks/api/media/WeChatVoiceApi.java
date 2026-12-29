@@ -98,6 +98,12 @@ public final class WeChatVoiceApi {
     }
 
     public boolean send(String talker, String voicePath, int durationMillis) {
+        return sendIf(talker, voicePath, durationMillis, null);
+    }
+
+    /** 转码可能耗时，在主线程写入语音前重新核对发送目标。 */
+    public boolean sendIf(String talker, String voicePath, int durationMillis,
+                          java.util.function.BooleanSupplier canSubmit) {
         if (TextUtils.isEmpty(talker) || TextUtils.isEmpty(voicePath)) {
             log("发送语音失败: talker/voicePath为空");
             return false;
@@ -117,7 +123,8 @@ public final class WeChatVoiceApi {
             return false;
         }
         try {
-            return runOnMainThread(() -> sendPrepared(talker, prepared, durationMillis));
+            return runOnMainThread(() -> (canSubmit == null || canSubmit.getAsBoolean())
+                    && sendPrepared(talker, prepared, durationMillis));
         } finally {
             prepared.deleteTemp();
         }

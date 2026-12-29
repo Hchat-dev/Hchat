@@ -16,6 +16,8 @@ import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.items.selectedmessages.SelectedMessageSnapshot
+import h.Hchat.hooks.items.voicepanel.VoicePanelSettings
+import h.Hchat.ui.miuix.VoicePanelDialog
 import h.Hchat.media.AudioTransformBridge
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.ui.miuix.VoiceForwardMiuixDialog
@@ -136,23 +138,33 @@ private class VoicePreviewRuntime(
 
     private fun addPreviewMenu(param: MethodHook.MethodHookParam) {
         clearMenuMessageBinding()
-        if (!enabled()) return
+        val preview = enabled()
+        val panel = VoicePanelSettings.enabled(context.hostContext())
+        if (!preview && !panel) return
         val args = param.args ?: return
         val menu = args.getOrNull(0) ?: return
         val view = args.getOrNull(1) as? View ?: return
         val message = resolveNativeMessage(view.tag) ?: return
         if (!isVoiceMessage(message)) return
-        val item = addMenuItem(menu, view) ?: return
         val binding = MenuMessageBinding(messageId(message), message)
         if (binding.msgId <= 0L) return
-        messagesByMenuItem[item] = binding
-        messagesByMenuGroup[item.groupId] = binding
+        fun bind(id: Int, title: String) {
+            val item = addMenuItem(menu, view, id, title) ?: return
+            messagesByMenuItem[item] = binding
+            messagesByMenuGroup[item.groupId] = binding
+        }
+        if (preview) bind(MENU_ITEM_ID, MENU_TITLE)
+        if (panel) bind(ADD_TO_PACK_ID, "添加到语音包[H]")
     }
 
     private fun handlePreviewClick(param: MethodHook.MethodHookParam) {
-        if (!enabled()) return
         val item = param.args?.firstNotNullOfOrNull { it as? MenuItem } ?: return
-        if (item.itemId != MENU_ITEM_ID) return
+        when (item.itemId) {
+            MENU_ITEM_ID -> if (!enabled()) return
+            ADD_TO_PACK_ID -> if (!VoicePanelSettings.enabled(context.hostContext())) return
+            else -> return
+        }
+        val addToPack = item.itemId == ADD_TO_PACK_ID
         val activity = WeChatApis.currentActivity()?.currentActivity()
         val binding = consumeMenuMessageBinding(item)
         if (activity == null || binding == null) {
@@ -161,12 +173,12 @@ private class VoicePreviewRuntime(
         }
         main.post {
             if (!activity.isFinishing && !activity.isDestroyed) {
-                showPreview(activity, binding.nativeMessage)
+                showPreview(activity, binding.nativeMessage, addToPack)
             }
         }
     }
 
-    private fun showPreview(activity: Activity, message: Any) {
+    private fun showPreview(activity: Activity, message: Any, addToPack: Boolean) {
         val snapshot = SelectedMessageSnapshot.fromNative(message)
         if (snapshot == null || !WeChatMessageTypes.isVoice(snapshot.type)) {
             toast(activity, "语音文件不存在或尚未下载")
@@ -178,6 +190,10 @@ private class VoicePreviewRuntime(
             return
         }
 
+        if (addToPack) {
+            VoicePanelDialog.show(activity, source)
+            return
+        }
         previewDialog?.close()
         previewFile?.delete()
         val target = File(cacheDirectory(), "$CACHE_PREFIX${UUID.randomUUID()}.mp3")
@@ -312,10 +328,10 @@ private class VoicePreviewRuntime(
         return binding
     }
 
-    private fun addMenuItem(menu: Any, view: View): MenuItem? {
-        (KavaReflector.invokeMethod(menu, "findItem", MENU_ITEM_ID) as? MenuItem)?.let { return it }
+    private fun addMenuItem(menu: Any, view: View, id: Int, title: String): MenuItem? {
+        (KavaReflector.invokeMethod(menu, "findItem", id) as? MenuItem)?.let { return it }
         val groupId = readMenuGroupId(menu)
-        val iconRes = menuIconResId(view)
+        val iconRes = menuIconResId(view, id)
         if (iconRes != 0) {
             val method = KavaReflector.declaredMethods(menu.javaClass).firstOrNull { candidate ->
                 val types = candidate.parameterTypes
@@ -327,25 +343,25 @@ private class VoicePreviewRuntime(
                     method,
                     menu,
                     groupId,
-                    MENU_ITEM_ID,
+                    id,
                     0,
-                    MENU_TITLE,
+                    title,
                     iconRes
                 )
             ) {
-                return KavaReflector.invokeMethod(menu, "findItem", MENU_ITEM_ID) as? MenuItem
+                return KavaReflector.invokeMethod(menu, "findItem", id) as? MenuItem
             }
         }
-        val added = KavaReflector.invokeMethod(menu, "add", groupId, MENU_ITEM_ID, 0, MENU_TITLE)
-            ?: KavaReflector.invokeMethod(menu, "add", groupId, MENU_ITEM_ID, 0, MENU_TITLE as CharSequence)
+        val added = KavaReflector.invokeMethod(menu, "add", groupId, id, 0, title)
+            ?: KavaReflector.invokeMethod(menu, "add", groupId, id, 0, title as CharSequence)
         if (added is MenuItem) {
             if (iconRes != 0) runCatching { added.setIcon(iconRes) }
             return added
         }
-        val fallback = KavaReflector.invokeMethod(menu, "f", MENU_ITEM_ID, MENU_TITLE)
-            ?: KavaReflector.invokeMethod(menu, "f", MENU_ITEM_ID, MENU_TITLE as CharSequence)
+        val fallback = KavaReflector.invokeMethod(menu, "f", id, title)
+            ?: KavaReflector.invokeMethod(menu, "f", id, title as CharSequence)
         return (fallback as? MenuItem)
-            ?: KavaReflector.invokeMethod(menu, "findItem", MENU_ITEM_ID) as? MenuItem
+            ?: KavaReflector.invokeMethod(menu, "findItem", id) as? MenuItem
     }
 
     private fun readMenuGroupId(menu: Any): Int {
@@ -357,10 +373,12 @@ private class VoicePreviewRuntime(
         return 0
     }
 
-    private fun menuIconResId(view: View): Int {
+    private fun menuIconResId(view: View, itemId: Int): Int {
         val resources = view.context.resources
         val packageName = view.context.packageName
-        for (name in arrayOf("icons_filled_play", "icons_filled_volume_up")) {
+        val names = if (itemId == ADD_TO_PACK_ID) arrayOf("icons_filled_add", "icons_filled_favorites")
+            else arrayOf("icons_filled_play", "icons_filled_volume_up")
+        for (name in names) {
             for (type in arrayOf("raw", "drawable")) {
                 val id = resources.getIdentifier(name, type, packageName)
                 if (id != 0) return id
@@ -389,6 +407,7 @@ private class VoicePreviewRuntime(
 
     private companion object {
         const val MENU_ITEM_ID = 0x48435650
+        const val ADD_TO_PACK_ID = 0x48435641
         const val MENU_TITLE = "预览语音[H]"
         const val CACHE_PREFIX = "hchat_voice_preview_"
         const val FILE_TYPE_MP3 = 2

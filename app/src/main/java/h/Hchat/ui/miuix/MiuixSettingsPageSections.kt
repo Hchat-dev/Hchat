@@ -9460,6 +9460,7 @@ internal fun AudioTransformPreviewEditor(
     clipStartMillis: Long,
     clipEndMillis: Long,
     enabled: Boolean,
+    compactAutoPlay: Boolean = false,
     onRangeChange: (String, Long, Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -9475,6 +9476,7 @@ internal fun AudioTransformPreviewEditor(
     var playing by remember(inputPath) { mutableStateOf(false) }
     var durationMillis by remember(inputPath) { mutableStateOf(0) }
     var positionMillis by remember(inputPath) { mutableStateOf(0) }
+    var autoPlayed by remember(inputPath) { mutableStateOf(false) }
     var playerError by remember(inputPath) { mutableStateOf("") }
 
     LaunchedEffect(inputPath, enabled) {
@@ -9554,8 +9556,14 @@ internal fun AudioTransformPreviewEditor(
                             ?.coerceAtMost(duration.toLong())
                             ?: duration.toLong()
                         positionMillis = start.toInt()
-                        runCatching { preparedPlayer.seekTo(positionMillis) }
+                        if (positionMillis != 0) runCatching { preparedPlayer.seekTo(positionMillis) }
                         currentRangeChange(inputPath, start, end)
+                        if (compactAutoPlay && prepared && !autoPlayed) {
+                            autoPlayed = true
+                            runCatching { preparedPlayer.start() }
+                                .onSuccess { playing = true }
+                                .onFailure { playerError = "当前音频无法试听" }
+                        }
                     }
                     media.setOnCompletionListener { completed ->
                         if (player !== completed) return@setOnCompletionListener
@@ -9677,6 +9685,68 @@ internal fun AudioTransformPreviewEditor(
         playing -> "播放中"
         else -> "可试听"
     }
+    @Composable
+    fun PlayButton() {
+        val playEnabled = enabled && prepared
+        Box(
+            modifier = Modifier.size(40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    if (playEnabled) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    }
+                )
+                .clickable(enabled = playEnabled) {
+                    val media = player ?: return@clickable
+                    if (playing) {
+                        runCatching { media.pause() }
+                        playing = false
+                    } else {
+                        val start = if (clipEnabled) {
+                            effectiveClipStart.toInt()
+                        } else {
+                            0
+                        }
+                        val end = if (clipEnabled) {
+                            effectiveClipEnd.toInt()
+                        } else {
+                            durationMillis
+                        }
+                        if (positionMillis < start || positionMillis >= end) {
+                            seekTo(start)
+                        }
+                        runCatching {
+                            media.start()
+                            playing = true
+                        }.onFailure {
+                            playerError = "当前音频无法试听"
+                            playing = false
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                imageVector = if (playing) NavIcons.Pause else NavIcons.Play,
+                contentDescription = if (playing) "暂停" else "播放",
+                colorFilter = ColorFilter.tint(
+                    if (playEnabled) Color.White else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                ),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+
+    if (compactAutoPlay) {
+        if (previewError.isNotBlank() || playerError.isNotBlank()) {
+            Text("试听失败", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
+        } else {
+            PlayButton()
+        }
+        return
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
             Text(
@@ -9690,56 +9760,7 @@ internal fun AudioTransformPreviewEditor(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val playEnabled = enabled && prepared
-                Box(
-                    modifier = Modifier.size(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            if (playEnabled) {
-                                MiuixTheme.colorScheme.primary
-                            } else {
-                                MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                            }
-                        )
-                        .clickable(enabled = playEnabled) {
-                            val media = player ?: return@clickable
-                            if (playing) {
-                                runCatching { media.pause() }
-                                playing = false
-                            } else {
-                                val start = if (clipEnabled) {
-                                    effectiveClipStart.toInt()
-                                } else {
-                                    0
-                                }
-                                val end = if (clipEnabled) {
-                                    effectiveClipEnd.toInt()
-                                } else {
-                                    durationMillis
-                                }
-                                if (positionMillis < start || positionMillis >= end) {
-                                    seekTo(start)
-                                }
-                                runCatching {
-                                    media.start()
-                                    playing = true
-                                }.onFailure {
-                                    playerError = "当前音频无法试听"
-                                    playing = false
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        imageVector = if (playing) NavIcons.Pause else NavIcons.Play,
-                        contentDescription = if (playing) "暂停" else "播放",
-                        colorFilter = ColorFilter.tint(
-                            if (playEnabled) Color.White else MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        ),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                PlayButton()
                 Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(
                         text = "${formatAudioTransformTime(positionMillis.toLong())} / " +

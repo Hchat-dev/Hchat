@@ -528,6 +528,8 @@ import h.Hchat.hooks.items.hchatextra.RedPacketDetailsSettingsProvider
 import h.Hchat.hooks.items.hchatextra.SkipWebRiskSettingsProvider
 import h.Hchat.hooks.items.hchatextra.HchatExtraSettings
 import h.Hchat.hooks.items.voicepreview.VoicePreviewFeature
+import h.Hchat.hooks.items.voicepanel.VoicePanelFeature
+import h.Hchat.hooks.items.voicepanel.VoicePanelSettings
 import h.Hchat.hooks.items.voicepreview.VoicePreviewSettings
 import h.Hchat.media.AudioTransformBridge
 import h.Hchat.preferences.ConfigStore
@@ -2740,6 +2742,7 @@ internal object HchatConfigBackup {
         GroupRenameMonitorSettings.PREFS_NAME,
         MultiRecallSettings.PREFS_NAME,
         VoiceForwardSettings.PREFS_NAME,
+        VoicePanelSettings.PREFS_NAME,
         FakeScanCameraSettings.PREFS_NAME,
         RedPacketSettings.PREFS_NAME,
         AntiRecallSettings.PREFS_NAME,
@@ -3190,6 +3193,7 @@ internal fun practicalFeatureGroups(
                 TextVoiceFeature.ID,
                 FakeVoiceDurationFeature.ID,
                 VoicePreviewFeature.ID,
+                VoicePanelFeature.ID,
                 VoiceForwardFeature.ID
             )
         ),
@@ -3982,6 +3986,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         HideWindowsOnlineFeature.ID -> listOf("隐藏 Windows 在线", "Windows 在线", "已登录 Windows 电脑")
         AddEmojiFeature.ID -> listOf("图片保存为表情", "保存为表情", "图片转表情", "自定义表情", "朋友圈表情", "添加到表情")
         VoicePreviewFeature.ID -> listOf("语音消息预览", "预览语音", "播放语音", "语音时长", "长按语音")
+        VoicePanelFeature.ID -> listOf("语音面板", "语音包", "长按语音键", "录制语音", "试听", "收藏语音", "音频裁剪", "文本转语音")
         FakeMiniProgramBaseLibFeature.ID -> listOf("兼容低版本小程序", "伪装小程序宿主版本", "阻止小程序升级跳转", "微信版本较低", "官方升级页")
         SkipMiniProgramVideoAdsFeature.ID -> listOf("跳过小程序视频广告", "小程序广告", "视频广告")
         SkipGlobalMiniProgramSplashAdsFeature.ID -> listOf("跳过全局小程序开屏广告", "小程序开屏广告", "启动广告", "全局广告")
@@ -4842,6 +4847,7 @@ internal fun FeatureSettingsPage(
         HideWindowsOnlineFeature.ID -> HideWindowsOnlineMiuixPage(context, provider, onBack)
         AddEmojiFeature.ID -> AddEmojiMiuixPage(context, provider, onBack)
         VoicePreviewFeature.ID -> VoicePreviewMiuixPage(context, provider, onBack)
+        VoicePanelFeature.ID -> VoicePanelSettingsPage(context, provider, onBack)
         FakeMiniProgramBaseLibFeature.ID -> FakeMiniProgramBaseLibMiuixPage(context, provider, onBack)
         FakeLoginVersionFeature.ID -> FakeLoginVersionMiuixPage(context, provider, onBack)
         SkipMiniProgramVideoAdsFeature.ID -> SkipMiniProgramVideoAdsMiuixPage(context, provider, onBack)

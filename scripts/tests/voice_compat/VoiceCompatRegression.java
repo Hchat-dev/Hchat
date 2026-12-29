@@ -139,6 +139,13 @@ public final class VoiceCompatRegression {
 
         finder.voiceFinishRecordMethod = local("finish5", String.class, int.class, int.class, e9.class, String.class);
         legacyPath = dir.resolve("upload.amr").toString();
+        WeChatApis.NETWORK.result = true;
+        check(!api.sendIf("filehelper", newFile.toString(), 2500, () -> false),
+                "switching chats during conversion cancels the panel send");
+        check(!Files.exists(dir.resolve("upload.amr")), "cancelled send does not create a voice file");
+        check(WeChatApis.NETWORK.request == null, "cancelled send does not submit a request");
+        check(api.sendIf("filehelper", newFile.toString(), 2500, () -> true),
+                "same chat and active panel allow the send");
         WeChatApis.NETWORK.result = false;
         check(WeChatApis.NETWORK.isReady(), "fixture network queue is ready");
         check(!api.send("filehelper", newFile.toString(), 2500), "rejected upload stays failure with a ready queue");

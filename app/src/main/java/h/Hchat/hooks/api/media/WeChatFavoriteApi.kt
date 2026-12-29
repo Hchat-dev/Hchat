@@ -8,6 +8,7 @@ import h.Hchat.dexkit.DexFinder
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.ui.WeChatCurrentActivityApi
 import h.Hchat.utils.KavaReflector
+import kotlinx.coroutines.delay
 import org.luckypray.dexkit.DexKitBridge
 import java.io.File
 import java.lang.reflect.Method
@@ -261,18 +262,28 @@ class WeChatFavoriteApi(
         return sendNativeFavorite(talker, favorite)
     }
 
+    // 调用方在 IO 协程等待下载，面板关闭后取消等待，不触发发送。
+    internal suspend fun voiceFile(localId: Long): File? {
+        val favorite = loadFavoriteNative(localId) ?: return null
+        if (favoriteType(favorite) != 3) return null
+        resolveFavoriteVoice(favorite)?.let { return File(it.path) }
+        if (!requestVoiceDownload(favorite)) return null
+        repeat(FAVORITE_VOICE_DOWNLOAD_POLLS) {
+            delay(FAVORITE_VOICE_DOWNLOAD_POLL_MS)
+            resolveFavoriteVoice(favorite)?.let { return File(it.path) }
+        }
+        return null
+    }
+
+    private fun requestVoiceDownload(favorite: Any): Boolean = FavoriteVoiceResolver.requestDownload(
+        hostContext, hostClassLoader, dexKitBridge, favorite, ::logFavoriteVoice
+    )
+
     private fun sendFavoriteVoice(talker: String, localId: Long, favorite: Any): Boolean {
         resolveFavoriteVoice(favorite)?.let { source ->
             return sendResolvedFavoriteVoice(talker, source)
         }
-        val downloadStarted = FavoriteVoiceResolver.requestDownload(
-            hostContext = hostContext,
-            classLoader = hostClassLoader,
-            dexKitBridge = dexKitBridge,
-            favorite = favorite,
-            logger = ::logFavoriteVoice
-        )
-        if (!downloadStarted) {
+        if (!requestVoiceDownload(favorite)) {
             log("发送收藏语音失败: 文件不存在且无法启动下载")
             return false
         }

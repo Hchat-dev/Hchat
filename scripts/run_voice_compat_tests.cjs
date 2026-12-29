@@ -42,7 +42,11 @@ const stubs = {
         public class DexFinder {
             ${dexFinder.match(/    public (?:Method|Class<\?>|Constructor<\?>) voice\w+;/g).join('\n')}
             private boolean voiceMessagePathLookupComplete;
-            private static final String CACHE_KEY = "cache.key";
+            ${dexFinder.match(/    private static final String CACHE_(?:COMPLETE|KEY|SNAPSHOT_VERSION_KEY|SNAPSHOT_VERSION) = .*;/g).join('\n')}
+            // Test runtime keys are single tokens, without optional process-specific suffixes.
+            private static class DexCacheIdentity {
+                static boolean sameRuntime(String first, String second) { return first.equals(second); }
+            }
             private final ClassLoader classLoader = getClass().getClassLoader();
             public String runtimeCacheKey = "version-77";
             public Cache cachePrefs = new Cache();
@@ -63,6 +67,8 @@ const stubs = {
             }
             public void saveMessagePathCache() {
                 Cache editor = cachePrefs.edit().putString(CACHE_KEY, runtimeCacheKey);
+                editor.putString(CACHE_SNAPSHOT_VERSION_KEY, CACHE_SNAPSHOT_VERSION);
+                editor.putBoolean(CACHE_COMPLETE, true);
                 ${fragment('            putMethod(editor, "voiceMessagePathMethod", voiceMessagePathMethod);',
                     '            putMethod(editor, "voiceFinishRecordMethod", voiceFinishRecordMethod);')}
             }

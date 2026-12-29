@@ -1,0 +1,388 @@
+package h.Hchat.hooks.items.voicepanel
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import h.Hchat.hooks.api.core.WeChatApis
+import h.Hchat.media.AudioTransformBridge
+import h.Hchat.preferences.HchatStorage
+import h.Hchat.utils.HLog
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.math.BigInteger
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+internal data class VoiceClip(
+    val id: String,
+    val name: String,
+    val file: File,
+    val durationMs: Long,
+    val pinned: Boolean = false
+)
+
+internal data class VoicePack(
+    val id: String,
+    val name: String,
+    val cover: File? = null,
+    val clips: List<VoiceClip> = emptyList()
+)
+
+private const val MB = 1024L * 1024
+private const val MAX_AUDIO = 32 * MB
+private val audio = AudioTransformBridge()
+
+private fun copyLimited(input: InputStream, output: OutputStream, limit: Long, checkActive: () -> Unit) {
+    val buffer = ByteArray(32 * 1024)
+    var total = 0L
+    while (true) {
+        checkActive()
+        val count = input.read(buffer)
+        if (count < 0) break
+        total += count
+        require(total <= limit) { "单个文件不能超过 ${limit / MB} MB" }
+        output.write(buffer, 0, count)
+    }
+    require(total > 0) { "文件内容为空" }
+}
+
+internal fun copyVoiceDocument(context: Context, uri: Uri, targetDir: File, displayName: String? = null): File {
+    check(targetDir.isDirectory || targetDir.mkdirs()) { "无法创建音频缓存目录" }
+    val suffix = (displayName ?: uri.lastPathSegment)?.substringAfterLast('.', "")
+        ?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "audio"
+    val target = File.createTempFile("local-", ".$suffix", targetDir)
+    try {
+        val input = context.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
+        input.use { source -> target.outputStream().use { copyLimited(source, it, MAX_AUDIO) {} } }
+        return target
+    } catch (error: Throwable) {
+        target.delete()
+        throw error
+    }
+}
+
+internal fun voiceFileDurationMs(file: File): Long {
+    val duration = audio.getDuration(file.path)
+    if (duration > 0) return duration
+    return runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.path)
+            if (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == null) return 0L
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally {
+            retriever.release()
+        }
+    }.getOrDefault(0L)
+}
+
+/** 读写均在工作线程执行，面板打开后始终绑定当时的微信账号。 */
+internal class VoicePanelLibrary(context: Context, private val account: String) {
+    private val app = context.applicationContext ?: context
+    private val root by lazy {
+        File(HchatStorage.storageDir(app), "voice_panel/${UUID.nameUUIDFromBytes(account.toByteArray())}")
+    }
+    private val media get() = File(root, "media")
+    private val index get() = File(root, "library.json")
+
+    private companion object {
+        val lock = Any()
+        val mediaName = Regex("[a-f0-9-]{1,64}[.](silk|mp3|wav|flac|ogg|m4a|audio|png)")
+        const val MAX_PACK = 256 * MB
+        const val MAX_CLIPS = 500
+    }
+
+    private class State(val packs: MutableList<VoicePack>, val recent: MutableList<VoiceClip>) {
+        fun pack(id: String) = packs.find { it.id == id } ?: error("语音包已不存在")
+
+        fun update(pack: VoicePack) {
+            val position = packs.indexOfFirst { it.id == pack.id }
+            check(position >= 0) { "语音包已不存在" }
+            packs[position] = pack
+        }
+
+        fun append(pack: VoicePack, clips: List<VoiceClip>) {
+            val all = pack.clips + clips
+            require(all.size <= MAX_CLIPS) { "每个语音包最多 500 条语音" }
+            require(all.sumOf { it.file.length() } <= MAX_PACK) { "每个语音包音频总量不能超过 256 MB" }
+            update(pack.copy(clips = all.sortedByDescending { it.pinned }))
+        }
+
+        fun files(): Set<File> = buildSet {
+            recent.forEach { add(it.file) }
+            packs.forEach { pack ->
+                pack.cover?.let { add(it) }
+                pack.clips.forEach { add(it.file) }
+            }
+        }
+    }
+
+    fun packs(): List<VoicePack> = synchronized(lock) { read().packs }
+    fun clips(packId: String): List<VoiceClip> = synchronized(lock) { read().pack(packId).clips }
+    fun recent(): List<VoiceClip> = synchronized(lock) { read().recent }
+    fun clearRecent() = edit { recent.clear() }
+
+    fun recordRecent(file: File, name: String) = edit {
+        val clip = packs.asSequence().flatMap { it.clips.asSequence() }.plus(recent)
+            .find { it.file == file }?.copy(name = validName(name.ifBlank { "语音" }), pinned = false)
+            ?: file.inputStream().use { copyAudio(it, name) }
+        recent.removeAll { it.file == clip.file }
+        recent.add(0, clip)
+        var total = recent.sumOf { it.file.length() }
+        while (recent.size > 30 || total > 64 * MB) total -= recent.removeAt(recent.lastIndex).file.length()
+    }
+
+    fun createPack(name: String): VoicePack = edit {
+        val title = validName(name)
+        require(packs.none { it.name == title }) { "语音包名称已存在" }
+        VoicePack(newId(), title).also { packs.add(it) }
+    }
+
+    fun renamePack(packId: String, name: String) = edit {
+        val title = validName(name)
+        require(packs.none { it.id != packId && it.name == title }) { "语音包名称已存在" }
+        update(pack(packId).copy(name = title))
+    }
+
+    fun removePack(packId: String) = edit {
+        require(packs.size > 1) { "请至少保留一个语音包" }
+        check(packs.remove(pack(packId)))
+    }
+
+    fun setCover(packId: String, uri: Uri?) = edit {
+        val pack = pack(packId)
+        val cover = uri?.let { open(it).use(::copyCover) }
+        update(pack.copy(cover = cover))
+    }
+
+    fun add(packId: String, file: File, name: String) = edit {
+        val pack = pack(packId)
+        val clip = file.inputStream().use { copyAudio(it, name) }
+        append(pack, listOf(clip))
+    }
+
+    fun addDocuments(packId: String, files: List<Pair<Uri, String>>, checkActive: () -> Unit) = edit {
+        val pack = pack(packId)
+        require(pack.clips.size + files.size <= MAX_CLIPS) { "每个语音包最多 500 条语音" }
+        var remaining = MAX_PACK - pack.clips.sumOf { it.file.length() }
+        val clips = files.map { (uri, name) ->
+            checkActive()
+            val clip = open(uri).use { copyAudio(it, name, checkActive) }
+            remaining -= clip.file.length()
+            require(remaining >= 0) { "每个语音包音频总量不能超过 256 MB" }
+            clip
+        }
+        checkActive()
+        append(pack, clips)
+    }
+
+    fun updateClip(packId: String, clipId: String, destinationId: String, name: String, pinned: Boolean) = edit {
+        val source = pack(packId)
+        val old = source.clips.find { it.id == clipId } ?: error("语音已不存在")
+        val updated = old.copy(name = validName(name), pinned = pinned)
+        if (packId == destinationId) {
+            val clips = source.clips.map { if (it.id == clipId) updated else it }
+            update(source.copy(clips = clips.sortedByDescending { it.pinned }))
+        } else {
+            append(pack(destinationId), listOf(updated))
+            update(source.copy(clips = source.clips - old))
+        }
+    }
+
+    fun removeClip(packId: String, clipId: String) = edit {
+        val pack = pack(packId)
+        update(pack.copy(clips = pack.clips.filterNot { it.id == clipId }))
+    }
+
+    fun reorder(packId: String?, ids: List<String>) = edit {
+        if (packId == null) {
+            val byId = packs.associateBy { it.id }
+            require(ids.size == byId.size && ids.toSet() == byId.keys) { "语音包列表已变化，请刷新重试" }
+            packs.clear()
+            packs.addAll(ids.map(byId::getValue))
+        } else {
+            val pack = pack(packId)
+            val byId = pack.clips.associateBy { it.id }
+            require(ids.size == byId.size && ids.toSet() == byId.keys) { "语音列表已变化，请刷新重试" }
+            update(pack.copy(clips = ids.map(byId::getValue).sortedByDescending { it.pinned }))
+        }
+    }
+
+    fun exportPack(packId: String, uri: Uri, checkActive: () -> Unit) = synchronized(lock) {
+        val pack = read().pack(packId)
+        val manifest = JSONObject().put("version", 1).put("name", pack.name)
+            .put("cover", pack.cover != null).put("clips", JSONArray(pack.clips.map {
+                JSONObject().put("name", it.name).put("pinned", it.pinned)
+            }))
+        val stream = app.contentResolver.openOutputStream(uri, "wt") ?: error("无法写入所选文件")
+        ZipOutputStream(stream.buffered()).use { zip ->
+            zip.putNextEntry(ZipEntry("pack.json"))
+            zip.write(manifest.toString().toByteArray())
+            pack.cover?.let {
+                zip.putNextEntry(ZipEntry("cover.png"))
+                it.inputStream().use { input -> input.copyTo(zip) }
+            }
+            pack.clips.forEachIndexed { i, clip ->
+                checkActive()
+                zip.putNextEntry(ZipEntry("audio/$i"))
+                clip.file.inputStream().use { copyLimited(it, zip, MAX_AUDIO, checkActive) }
+            }
+        }
+    }
+
+    fun importPack(uri: Uri, checkActive: () -> Unit): VoicePack = edit {
+        ZipInputStream(open(uri).buffered()).use { zip ->
+            // 只读取归档中的数据，目录、文件名和 ID 均由本地生成。
+            require(zip.nextEntry?.name == "pack.json") { "请选择 Hchat 导出的语音包 ZIP" }
+            val bytes = ByteArrayOutputStream()
+            copyLimited(zip, bytes, MB, checkActive)
+            val manifest = JSONObject(bytes.toString("UTF-8"))
+            require(manifest.getInt("version") == 1) { "不支持此语音包版本" }
+            val items = manifest.getJSONArray("clips")
+            require(items.length() <= MAX_CLIPS) { "每个语音包最多 500 条语音" }
+            val base = validName(manifest.getString("name"))
+            var name = base
+            var suffix = 2
+            while (packs.any { it.name == name }) name = "${base.take(72)} (${suffix++})"
+            val cover = if (manifest.getBoolean("cover")) {
+                require(zip.nextEntry?.name == "cover.png") { "缺少语音包封面" }
+                copyCover(zip)
+            } else null
+            var total = 0L
+            val clips = List(items.length()) { i ->
+                checkActive()
+                require(zip.nextEntry?.name == "audio/$i") { "语音包文件不完整" }
+                val meta = items.getJSONObject(i)
+                val clip = copyAudio(zip, meta.getString("name"), checkActive)
+                total += clip.file.length()
+                require(total <= MAX_PACK) { "语音包超过 256 MB" }
+                clip.copy(pinned = meta.getBoolean("pinned"))
+            }
+            require(zip.nextEntry == null) { "语音包含多余文件" }
+            checkActive()
+            VoicePack(newId(), name, cover, clips.sortedByDescending { it.pinned }).also { packs.add(it) }
+        }
+    }
+
+    private fun open(uri: Uri) = app.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
+    private fun newId() = UUID.randomUUID().toString()
+    private fun validName(name: String): String = name.trim().take(80).also {
+        require(it.isNotBlank()) { "名称不能为空" }
+    }
+
+    private fun copyAudio(input: InputStream, name: String, checkActive: () -> Unit = {}): VoiceClip {
+        val temp = File(media, "audio.tmp")
+        val digest = MessageDigest.getInstance("SHA-256")
+        temp.outputStream().use { copyLimited(DigestInputStream(input, digest), it, MAX_AUDIO, checkActive) }
+        val duration = voiceFileDurationMs(temp)
+        require(duration > 0) { "无法读取音频：$name" }
+        val extension = when (audio.getFileType(temp.path)) {
+            1 -> "silk"
+            2 -> "mp3"
+            3 -> "wav"
+            4 -> "flac"
+            5 -> "ogg"
+            7, 8 -> "m4a"
+            else -> "audio"
+        }
+        val file = File(media, "${BigInteger(1, digest.digest()).toString(16)}.$extension")
+        if (file.isFile) temp.delete() else check(temp.renameTo(file)) { "保存语音失败" }
+        return VoiceClip(newId(), validName(name.ifBlank { "语音" }), file, duration)
+    }
+
+    private fun copyCover(input: InputStream): File {
+        val temp = File(media, "cover.tmp")
+        temp.outputStream().use { copyLimited(input, it, 16 * MB) {} }
+        val options = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+            inSampleSize = 1
+        }
+        BitmapFactory.decodeFile(temp.path, options)
+        options.inJustDecodeBounds = false
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 192) {
+            options.inSampleSize *= 2
+        }
+        val bitmap = BitmapFactory.decodeFile(temp.path, options) ?: error("无法读取封面图片")
+        val file = File(media, "${newId()}.png")
+        try {
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "保存封面失败" } }
+        } finally {
+            bitmap.recycle()
+        }
+        return file
+    }
+
+    private fun checkAccount() {
+        check(account.isNotBlank() && account == WeChatApis.account()?.selfWxId()?.trim()) { "微信账号已变化，请重新打开面板" }
+    }
+
+    private fun read(): State {
+        checkAccount()
+        if (!index.exists()) return State(mutableListOf(VoicePack("default", "常用")), mutableListOf())
+        val json = JSONObject(index.readText())
+        fun file(name: String): File {
+            require(mediaName.matches(name)) { "语音文件名无效" }
+            return File(media, name)
+        }
+        fun clips(array: JSONArray) = MutableList(array.length()) { i ->
+            val item = array.getJSONObject(i)
+            VoiceClip(item.getString("id"), item.getString("name"), file(item.getString("file")),
+                item.getLong("duration"), item.getBoolean("pinned"))
+        }
+        val packs = json.getJSONArray("packs")
+        return State(MutableList(packs.length()) { i ->
+            val pack = packs.getJSONObject(i)
+            VoicePack(pack.getString("id"), pack.getString("name"),
+                pack.optString("cover").takeIf { it.isNotEmpty() }?.let(::file), clips(pack.getJSONArray("clips")))
+        }, clips(json.getJSONArray("recent")))
+    }
+
+    private fun write(state: State) {
+        fun clips(list: List<VoiceClip>) = JSONArray(list.map {
+            JSONObject().put("id", it.id).put("name", it.name).put("file", it.file.name)
+                .put("duration", it.durationMs).put("pinned", it.pinned)
+        })
+        val json = JSONObject().put("recent", clips(state.recent)).put("packs", JSONArray(state.packs.map {
+            JSONObject().put("id", it.id).put("name", it.name).put("cover", it.cover?.name.orEmpty())
+                .put("clips", clips(it.clips))
+        }))
+        val temp = File(root, "library.tmp")
+        temp.outputStream().use {
+            it.write(json.toString().toByteArray())
+            it.fd.sync()
+        }
+        checkAccount()
+        check(temp.renameTo(index)) { "保存语音包失败" }
+    }
+
+    // 音频可被多个语音包和最近记录共用。写入成功后按新索引清理，失败时只回收新增文件。
+    private fun <T> edit(update: State.() -> T): T = synchronized(lock) {
+        val state = read()
+        check(media.isDirectory || media.mkdirs()) { "无法创建语音包目录" }
+        var keep = state.files()
+        try {
+            val result = state.update()
+            val next = state.files()
+            write(state)
+            keep = next
+            result
+        } finally {
+            runCatching {
+                media.listFiles()?.forEach { file ->
+                    val owned = file.name == "audio.tmp" || file.name == "cover.tmp" || mediaName.matches(file.name)
+                    if (owned && file !in keep) file.delete()
+                }
+            }.onFailure { HLog.e("[Hchat:VoicePanel] 清理语音包文件失败", it) }
+        }
+    }
+}
