@@ -62,6 +62,8 @@ class AntiRecallFeature : BaseFeature() {
         installMsgProcessingClearHook(context)
         installLegacySelfRecallMediaCleanupHook(context)
         installMessageStorageRevokeHook(context, revokeEntries)
+        runCatching { AntiRecallBadgeRuntime.install(context) }
+            .onFailure { logError("已撤回小字提示安装失败", it) }
         if (!revokeEntryInstalled) {
             var installed = false
             revokeEntries.map { it.method }.forEach { method ->
@@ -164,12 +166,20 @@ class AntiRecallFeature : BaseFeature() {
         if (selfRecall) markSelfRecallMessage(recalledInfo)
         if (selfRecall) {
             if (showNoticeEnabled(context)) {
-                insertLocalNotice(context, talker, svrId, recalledInfo, recallTime, true)
+                if (noticeStyle(context) == AntiRecallSettings.NOTICE_STYLE_BADGE) {
+                    AntiRecallBadgeRuntime.markRecalled(context.hostContext(), talker, svrId, recalledInfo)
+                } else {
+                    insertLocalNotice(context, talker, svrId, recalledInfo, recallTime, true)
+                }
             }
             return true
         }
         if (!showNoticeEnabled(context)) return true
-        insertLocalNotice(context, talker, svrId, recalledInfo, recallTime, selfRecall)
+        if (noticeStyle(context) == AntiRecallSettings.NOTICE_STYLE_BADGE) {
+            AntiRecallBadgeRuntime.markRecalled(context.hostContext(), talker, svrId, recalledInfo)
+        } else {
+            insertLocalNotice(context, talker, svrId, recalledInfo, recallTime, selfRecall)
+        }
         return true
     }
 
@@ -1142,6 +1152,12 @@ class AntiRecallFeature : BaseFeature() {
     private fun showNoticeEnabled(context: FeatureContext): Boolean {
         return HchatStorage.preferences(context.hostContext(), AntiRecallSettings.PREFS_NAME)
             .getBoolean(AntiRecallSettings.KEY_SHOW_NOTICE, AntiRecallSettings.DEFAULT_SHOW_NOTICE)
+    }
+
+    private fun noticeStyle(context: FeatureContext): String {
+        return HchatStorage.preferences(context.hostContext(), AntiRecallSettings.PREFS_NAME)
+            .getString(AntiRecallSettings.KEY_NOTICE_STYLE, AntiRecallSettings.DEFAULT_NOTICE_STYLE)
+            ?: AntiRecallSettings.DEFAULT_NOTICE_STYLE
     }
 
     private fun short(value: String, max: Int = 120): String {

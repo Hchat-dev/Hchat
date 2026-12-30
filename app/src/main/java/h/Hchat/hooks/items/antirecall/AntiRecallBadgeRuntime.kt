@@ -1,0 +1,447 @@
+package h.Hchat.hooks.items.antirecall
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.widget.RelativeLayout
+import android.widget.TextView
+import h.Hchat.hooks.core.FeatureContext
+import h.Hchat.hooks.core.HookRegistry
+import h.Hchat.hooks.core.MethodHook
+import h.Hchat.preferences.HchatStorage
+import h.Hchat.utils.HLog
+import h.Hchat.utils.KavaReflector
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.WeakHashMap
+import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.matchers.MethodMatcher
+
+/**
+ * 防撤回的第二种提示方式：保留原消息，但把气泡内容淡化，并在气泡外侧底部显示「已撤回」小字。
+ * 位置和挂载方式参考 WeKit 的 AntiMessageRecall：不使用固定偏移，而是在预绘制时按气泡的真实屏幕位置定位。
+ */
+internal object AntiRecallBadgeRuntime {
+    private const val TAG = "[Hchat:AntiRecallBadge]"
+    private const val RECORD_SEPARATOR = "\u001F"
+    private const val BADGE_TAG = "hchat_anti_recall_badge"
+    private const val RECALL_ALPHA = 0.4f
+    private const val BADGE_GAP_DP = 4f
+    private const val BADGE_PADDING_H_DP = 8f
+    private const val BADGE_PADDING_V_DP = 3f
+    private const val BADGE_RADIUS_DP = 14f
+    private const val BADGE_TEXT_SIZE = 12f
+    private const val MAX_RECALLED_RECORDS = 4096
+    private const val KEY_RECALLED_RECORDS = "anti_recall_badge_records"
+
+    private data class BoundMessage(
+        val talker: String,
+        val msgSvrId: Long,
+        val msgId: Long,
+        val isSelf: Boolean
+    )
+
+    private data class BadgeState(
+        val view: TextView,
+        val anchor: View,
+        val isSelf: Boolean,
+        val originalAlpha: Float,
+        val preDraw: ViewTreeObserver.OnPreDrawListener,
+        val rowLocation: IntArray = IntArray(2),
+        val anchorLocation: IntArray = IntArray(2)
+    )
+
+    private val boundMessages = Collections.synchronizedMap(WeakHashMap<View, BoundMessage>())
+    private val boundHolders = Collections.synchronizedMap(WeakHashMap<View, Any>())
+    private val badges = Collections.synchronizedMap(WeakHashMap<View, BadgeState>())
+    private val fieldCache = Collections.synchronizedMap(WeakHashMap<Class<*>, List<Field>>())
+    private val holderMainContainerCache = Collections.synchronizedMap(WeakHashMap<Class<*>, Method>())
+    @Volatile private var installed = false
+
+    @Synchronized
+    fun install(context: FeatureContext): Boolean {
+        if (installed) return true
+        val method = locateMessageBindMethod(context) ?: run {
+            HLog.e("$TAG 未找到 MvvmChattingItem.onBindView")
+            return false
+        }
+        return runCatching {
+            HookRegistry.get().hook(method, object : MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    runCatching { onMessageBound(context, param) }
+                        .onFailure { HLog.e("$TAG 绑定已撤回小字失败", it) }
+                }
+            })
+            installed = true
+            true
+        }.getOrElse {
+            HLog.e("$TAG 安装已撤回小字 Hook 失败", it)
+            false
+        }
+    }
+
+    fun markRecalled(context: Context, talker: String, svrId: Long, info: Any?) {
+        if (!isEnabled(context)) return
+        val keys = linkedSetOf<String>()
+        val message = readValue(info, "message")
+        if (message != null) {
+            val messageTalker = readString(message, "getTalker", "field_talker", "talker").ifBlank { talker }
+            val messageSvrId = readLong(message, "getMsgSvrId", "field_msgSvrId", "msgSvrId") ?: 0L
+            val messageId = readLong(message, "getMsgId", "field_msgId", "msgId") ?: 0L
+            if (messageSvrId > 0L) keys.add(serverKey(messageTalker, messageSvrId))
+            if (messageId > 0L) keys.add(localKey(messageTalker, messageId))
+        }
+        val originSvrId = readLong(info, "originSvrId") ?: 0L
+        if (originSvrId > 0L) keys.add(serverKey(talker, originSvrId))
+        if (svrId > 0L) keys.add(serverKey(talker, svrId))
+        if (keys.isEmpty()) return
+        val prefs = prefs(context)
+        val existing = prefs.getStringSet(KEY_RECALLED_RECORDS, emptySet()).orEmpty().toMutableSet()
+        existing.addAll(keys)
+        if (existing.size > MAX_RECALLED_RECORDS) {
+            val iterator = existing.iterator()
+            repeat(existing.size - MAX_RECALLED_RECORDS) {
+                if (iterator.hasNext()) {
+                    iterator.next()
+                    iterator.remove()
+                }
+            }
+        }
+        prefs.edit().putStringSet(KEY_RECALLED_RECORDS, existing).apply()
+        refreshBoundViews(context, keys)
+    }
+
+    /** 提示方式从气泡小字切回下方提示时，把已经挂上的小字恢复。 */
+    fun clearAll() {
+        synchronized(badges) {
+            badges.keys.toList().forEach { clearBadge(it) }
+        }
+    }
+
+    private fun onMessageBound(context: FeatureContext, param: MethodHook.MethodHookParam) {
+        val args = param.args ?: return
+        val holder = args.getOrNull(0)?.takeIf { findRootView(it) != null }
+            ?: args.firstOrNull { it != null && findRootView(it) != null }
+            ?: return
+        val row = findRootView(holder) ?: return
+        val bound = resolveNativeMessage(args.getOrNull(1))
+            ?: resolveMessageFromAdapter(param.thisObject, args)
+        if (bound == null) {
+            boundMessages.remove(row)
+            boundHolders.remove(row)
+            clearBadge(row)
+            return
+        }
+        val talker = readString(bound, "getTalker", "field_talker", "talker")
+        val msgSvrId = readLong(bound, "getMsgSvrId", "field_msgSvrId", "msgSvrId") ?: 0L
+        val msgId = readLong(bound, "getMsgId", "field_msgId", "msgId") ?: 0L
+        val isSelf = (readLong(bound, "getIsSend", "field_isSend", "isSend") ?: 0L) != 0L
+        val message = BoundMessage(talker, msgSvrId, msgId, isSelf)
+        boundMessages[row] = message
+        boundHolders[row] = holder
+        if (!isBadgeMode(context.hostContext()) || !isRecalled(context.hostContext(), message)) {
+            clearBadge(row)
+            return
+        }
+        applyBadge(row, message, holder)
+    }
+
+    private fun refreshBoundViews(context: Context, keys: Set<String>) {
+        val snapshot = synchronized(boundMessages) {
+            boundMessages.entries.map { it.key to it.value }
+        }
+        snapshot.forEach { (view, message) ->
+            if (!isBadgeMode(context)) return@forEach
+            if (!isRecalled(context, message)) return@forEach
+            view.post {
+                val current = boundMessages[view]
+                if (current == message && isBadgeMode(context) && isRecalled(context, current)) {
+                    applyBadge(view, current, boundHolders[view])
+                }
+            }
+        }
+    }
+
+    private fun isRecalled(context: Context, message: BoundMessage): Boolean {
+        val records = prefs(context).getStringSet(KEY_RECALLED_RECORDS, emptySet()).orEmpty()
+        return (message.msgSvrId > 0L && serverKey(message.talker, message.msgSvrId) in records) ||
+            (message.msgId > 0L && localKey(message.talker, message.msgId) in records)
+    }
+
+    private fun isEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(AntiRecallSettings.KEY_ENABLE, AntiRecallSettings.DEFAULT_ENABLE)
+
+    private fun isBadgeMode(context: Context): Boolean {
+        val sp = prefs(context)
+        return sp.getBoolean(AntiRecallSettings.KEY_ENABLE, AntiRecallSettings.DEFAULT_ENABLE) &&
+            sp.getBoolean(AntiRecallSettings.KEY_SHOW_NOTICE, AntiRecallSettings.DEFAULT_SHOW_NOTICE) &&
+            sp.getString(AntiRecallSettings.KEY_NOTICE_STYLE, AntiRecallSettings.DEFAULT_NOTICE_STYLE) ==
+            AntiRecallSettings.NOTICE_STYLE_BADGE
+    }
+
+    private fun prefs(context: Context) = HchatStorage.preferences(context, AntiRecallSettings.PREFS_NAME)
+
+    private fun serverKey(talker: String, svrId: Long): String = "s|$talker$RECORD_SEPARATOR$svrId"
+    private fun localKey(talker: String, msgId: Long): String = "l|$talker$RECORD_SEPARATOR$msgId"
+
+    private fun applyBadge(row: View, message: BoundMessage, holder: Any?) {
+        val content = findMessageContent(row, holder) ?: return
+        val existing = badges[row]
+        if (existing != null && existing.anchor === content && existing.isSelf == message.isSelf) return
+        clearBadge(row)
+        val rowGroup = row as? ViewGroup ?: return
+        val context = row.context
+        val badge = TextView(context).apply {
+            tag = BADGE_TAG
+            text = "已撤回"
+            textSize = BADGE_TEXT_SIZE
+            setTextColor(Color.WHITE)
+            includeFontPadding = false
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(context, BADGE_PADDING_H_DP), dp(context, BADGE_PADDING_V_DP),
+                dp(context, BADGE_PADDING_H_DP), dp(context, BADGE_PADDING_V_DP))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(context, BADGE_RADIUS_DP).toFloat()
+                setColor(Color.parseColor("#7A7A7A"))
+            }
+        }
+        val params = if (rowGroup is RelativeLayout) {
+            RelativeLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        } else {
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        rowGroup.addView(badge, params)
+        val originalAlpha = content.alpha.takeIf { it != 0f } ?: 1f
+        content.alpha = RECALL_ALPHA
+        val listener = ViewTreeObserver.OnPreDrawListener {
+            badges[row]?.let { positionBadge(row, it) }
+            true
+        }
+        row.viewTreeObserver.addOnPreDrawListener(listener)
+        badges[row] = BadgeState(badge, content, message.isSelf, originalAlpha, listener)
+    }
+
+    private fun clearBadge(row: View) {
+        val state = badges.remove(row) ?: return
+        row.viewTreeObserver.removeOnPreDrawListener(state.preDraw)
+        (state.view.parent as? ViewGroup)?.removeView(state.view)
+        if (state.anchor.alpha == RECALL_ALPHA) state.anchor.alpha = state.originalAlpha
+    }
+
+    private fun positionBadge(row: View, state: BadgeState) {
+        if (!row.isAttachedToWindow || row.width == 0) return
+        var anchor = state.anchor
+        if (!anchor.isAttachedToWindow || anchor.width == 0) {
+            anchor = findMessageContent(row, boundHolders[row]) ?: return
+            val replacement = state.copy(anchor = anchor)
+            badges[row] = replacement
+            if (state.anchor.alpha == RECALL_ALPHA) state.anchor.alpha = state.originalAlpha
+            anchor.alpha = RECALL_ALPHA
+        }
+        val badge = state.view
+        val width = badge.measuredWidth
+        val height = badge.measuredHeight
+        if (width == 0 || height == 0) return
+        row.getLocationOnScreen(state.rowLocation)
+        anchor.getLocationOnScreen(state.anchorLocation)
+        val anchorLeft = state.anchorLocation[0] - state.rowLocation[0]
+        val anchorRight = anchorLeft + anchor.width
+        val anchorBottom = state.anchorLocation[1] - state.rowLocation[1] + anchor.height
+        val gap = dp(row.context, BADGE_GAP_DP).toFloat()
+        val rowRightLimit = (row.width - width).toFloat()
+        val targetX = if (state.isSelf) {
+            (anchorLeft - gap - width).coerceIn(0f, rowRightLimit)
+        } else {
+            (anchorRight + gap).coerceIn(0f, rowRightLimit)
+        }
+        val targetY = (anchorBottom - height).toFloat()
+            .coerceIn(0f, (row.height - height).coerceAtLeast(0).toFloat())
+        if (badge.translationX != targetX || badge.translationY != targetY) {
+            badge.translationX = targetX
+            badge.translationY = targetY
+        }
+    }
+
+    private fun findMessageContent(row: View, holderHint: Any?): View? {
+        val holder = holderHint ?: row.tag
+        if (holder != null) {
+            val method = holderMainContainerCache[holder.javaClass] ?: run {
+                val found = declaredMethodsRecursive(holder.javaClass).firstOrNull {
+                    it.name == "getMainContainerView" && it.parameterCount == 0 &&
+                        View::class.java.isAssignableFrom(it.returnType)
+                }
+                found?.let { holderMainContainerCache[holder.javaClass] = it }
+                found
+            }
+            if (method != null) {
+                val main = runCatching { KavaReflector.invoke(method, holder) as? View }.getOrNull()
+                if (main != null && main.visibility != View.GONE) return main
+            }
+        }
+        return findTaggedBubble(row)
+    }
+
+    private fun findTaggedBubble(view: View): View? {
+        val tag = view.tag
+        if (view.visibility == View.VISIBLE && tag != null &&
+            tag.javaClass.name.startsWith("com.tencent.mm.ui.chatting.viewitems")) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findTaggedBubble(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findRootView(holder: Any): View? {
+        (KavaReflector.readField(holder, "itemView") as? View)?.let { return it }
+        return fieldsRecursive(holder.javaClass)
+            .firstOrNull { View::class.java.isAssignableFrom(it.type) }
+            ?.let { KavaReflector.readField(it, holder) as? View }
+    }
+
+    private fun resolveNativeMessage(source: Any?): Any? {
+        if (source == null) return null
+        if (isLikelyNativeMessage(source) && messageId(source) > 0L) return source
+        return resolveNativeMessage(
+            source,
+            Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()),
+            0
+        )
+    }
+
+    private fun resolveNativeMessage(source: Any?, visited: MutableSet<Any>, depth: Int): Any? {
+        if (source == null || depth > 4 || !visited.add(source)) return null
+        if (isLikelyNativeMessage(source) && messageId(source) > 0L) return source
+        val name = source.javaClass.name
+        if (name.startsWith("java.") || name.startsWith("android.")) return null
+        if (source is View) return null
+        if (source is Collection<*>) {
+            for (item in source) resolveNativeMessage(item, visited, depth + 1)?.let { return it }
+            return null
+        }
+        for (field in fieldsRecursive(source.javaClass)) {
+            val type = field.type
+            if (type.isPrimitive || type.isArray || type == String::class.java ||
+                Number::class.java.isAssignableFrom(type)) continue
+            val value = KavaReflector.readField(field, source) ?: continue
+            resolveNativeMessage(value, visited, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun resolveMessageFromAdapter(bindObject: Any?, args: Array<Any?>): Any? {
+        val position = args.lastOrNull { it is Int } as? Int ?: return null
+        if (bindObject == null) return null
+        for (field in fieldsRecursive(bindObject.javaClass)) {
+            val value = KavaReflector.readField(field, bindObject) ?: continue
+            if (value is View || value === bindObject) continue
+            val getItem = declaredMethodsRecursive(value.javaClass).firstOrNull {
+                it.name == "getItem" && it.parameterCount == 1 &&
+                    (it.parameterTypes[0] == Integer.TYPE || it.parameterTypes[0] == Integer::class.java)
+            } ?: continue
+            val item = runCatching { KavaReflector.invoke(getItem, value, position) }.getOrNull()
+            resolveNativeMessage(item)?.let { return it }
+        }
+        return null
+    }
+
+    private fun isLikelyNativeMessage(value: Any): Boolean =
+        KavaReflector.findFieldRecursive(value.javaClass, "field_msgId") != null &&
+            KavaReflector.findFieldRecursive(value.javaClass, "field_msgSvrId") != null &&
+            KavaReflector.findFieldRecursive(value.javaClass, "field_type") != null
+
+    private fun messageId(source: Any): Long =
+        readLong(source, "getMsgId", "field_msgId", "msgId")
+            ?: readLong(source, "getMsgID", "msgID", "id")
+            ?: readLong(source, "getId", "field_msgId", "id")
+            ?: 0L
+
+    private fun readString(source: Any?, vararg names: String): String {
+        for (name in names) {
+            val value = readValue(source, name) ?: continue
+            val text = value as? String ?: continue
+            if (text.isNotBlank()) return text
+        }
+        return ""
+    }
+
+    private fun readLong(source: Any?, vararg names: String): Long? {
+        for (name in names) {
+            val value = readValue(source, name) ?: continue
+            val number = (value as? Number)?.toLong()
+            if (number != null && number > 0L) return number
+        }
+        return null
+    }
+
+    private fun readValue(source: Any?, name: String): Any? {
+        if (source == null) return null
+        if (name.startsWith("get")) {
+            val method = declaredMethodsRecursive(source.javaClass).firstOrNull {
+                it.name == name && it.parameterCount == 0
+            }
+            if (method != null) {
+                val value = runCatching { KavaReflector.invoke(method, source) }.getOrNull()
+                if (value != null) return value
+            }
+            return null
+        }
+        val field = KavaReflector.findFieldRecursive(source.javaClass, name) ?: return null
+        return KavaReflector.readField(field, source)
+    }
+
+    private fun fieldsRecursive(clazz: Class<*>): List<Field> {
+        fieldCache[clazz]?.let { return it }
+        val result = ArrayList<Field>()
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            result.addAll(KavaReflector.declaredFields(current))
+            current = current.superclass
+        }
+        val immutable = Collections.unmodifiableList(result)
+        fieldCache[clazz] = immutable
+        return immutable
+    }
+
+    private fun declaredMethodsRecursive(clazz: Class<*>): List<Method> {
+        val result = ArrayList<Method>()
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            result.addAll(KavaReflector.declaredMethods(current))
+            current = current.superclass
+        }
+        return result
+    }
+
+    private fun locateMessageBindMethod(context: FeatureContext): Method? {
+        val methods = runCatching {
+            context.dexKitBridge().findMethod(FindMethod().apply {
+                matcher(MethodMatcher().apply {
+                    usingStrings(listOf("MicroMsg.MvvmChattingItem", "[onBindView]"))
+                })
+            }).mapNotNull { data ->
+                runCatching { data.getMethodInstance(context.hostClassLoader()) }.getOrNull()
+            }
+        }.getOrElse {
+            HLog.e("$TAG 定位消息绑定失败", it)
+            emptyList()
+        }
+        return methods.firstOrNull { method ->
+            val types = method.parameterTypes
+            !java.lang.reflect.Modifier.isAbstract(method.modifiers) && types.size >= 3 &&
+                types.any { it == Integer.TYPE || it == Integer::class.java } &&
+                types.any { candidate ->
+                    fieldsRecursive(candidate).any { View::class.java.isAssignableFrom(it.type) }
+                }
+        }
+    }
+
+    private fun dp(context: Context, value: Float): Int =
+        (value * context.resources.displayMetrics.density + 0.5f).toInt()
+}

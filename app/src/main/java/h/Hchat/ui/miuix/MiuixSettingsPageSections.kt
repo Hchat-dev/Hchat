@@ -215,6 +215,7 @@ import h.Hchat.hooks.items.audiotransform.AudioTransformSegmenter
 import h.Hchat.hooks.items.audiotransform.AudioTransformSettings
 import h.Hchat.hooks.items.antirecall.AntiRecallFeature
 import h.Hchat.hooks.items.antirecall.AntiRecallSettings
+import h.Hchat.hooks.items.antirecall.AntiRecallBadgeRuntime
 import h.Hchat.hooks.items.autoreply.AutoReplyFeature
 import h.Hchat.hooks.items.autoreply.AutoReplyRule
 import h.Hchat.hooks.items.autoreply.AutoReplyRuntime
@@ -12785,6 +12786,14 @@ internal fun AntiRecallMiuixPage(
             ) ?: AntiRecallSettings.DEFAULT_NOTICE_TIME_FORMAT
         )
     }
+    var noticeStyle by remember {
+        mutableStateOf(
+            sp.getString(
+                AntiRecallSettings.KEY_NOTICE_STYLE,
+                AntiRecallSettings.DEFAULT_NOTICE_STYLE
+            ) ?: AntiRecallSettings.DEFAULT_NOTICE_STYLE
+        )
+    }
     val usesTimeVariable = noticeText.contains(AntiRecallSettings.VAR_SEND_TIME) ||
         noticeText.contains(AntiRecallSettings.VAR_RECALL_TIME)
     val listState = rememberLazyListState()
@@ -12859,8 +12868,29 @@ internal fun AntiRecallMiuixPage(
                         sp,
                         AntiRecallSettings.KEY_SHOW_NOTICE,
                         "显示撤回提示",
-                        "在被撤回消息下方插入提示",
+                        "开启后按下方选择的提示方式显示",
                         AntiRecallSettings.DEFAULT_SHOW_NOTICE
+                    )
+                    InsetDivider()
+                    PopupChoiceRow(
+                        title = "提示方式",
+                        summary = if (noticeStyle == AntiRecallSettings.NOTICE_STYLE_BADGE) {
+                            "在消息气泡后面显示「已撤回」小字"
+                        } else {
+                            "在被撤回消息下方插入提示"
+                        },
+                        options = listOf(
+                            PopupChoice("下方提示", AntiRecallSettings.NOTICE_STYLE_NOTICE),
+                            PopupChoice("气泡后小字「已撤回」", AntiRecallSettings.NOTICE_STYLE_BADGE)
+                        ),
+                        currentValue = noticeStyle,
+                        onValueChanged = { selected ->
+                            noticeStyle = selected
+                            sp.edit().putString(AntiRecallSettings.KEY_NOTICE_STYLE, selected).apply()
+                            if (selected != AntiRecallSettings.NOTICE_STYLE_BADGE) {
+                                AntiRecallBadgeRuntime.clearAll()
+                            }
+                        }
                     )
                     InsetDivider()
                     VariableInputRow(
