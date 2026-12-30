@@ -12794,6 +12794,22 @@ internal fun AntiRecallMiuixPage(
             ) ?: AntiRecallSettings.DEFAULT_NOTICE_STYLE
         )
     }
+    var badgeType by remember {
+        mutableStateOf(
+            sp.getString(
+                AntiRecallSettings.KEY_BADGE_TYPE,
+                AntiRecallSettings.DEFAULT_BADGE_TYPE
+            ) ?: AntiRecallSettings.DEFAULT_BADGE_TYPE
+        )
+    }
+    var badgeColor by remember {
+        mutableStateOf(
+            sp.getString(
+                AntiRecallSettings.KEY_BADGE_COLOR,
+                AntiRecallSettings.DEFAULT_BADGE_COLOR
+            ) ?: AntiRecallSettings.DEFAULT_BADGE_COLOR
+        )
+    }
     val usesTimeVariable = noticeText.contains(AntiRecallSettings.VAR_SEND_TIME) ||
         noticeText.contains(AntiRecallSettings.VAR_RECALL_TIME)
     val listState = rememberLazyListState()
@@ -12852,7 +12868,7 @@ internal fun AntiRecallMiuixPage(
                         sp,
                         AntiRecallSettings.KEY_ENABLE,
                         "防撤回",
-                        "保留被撤回的消息，并在下方插入提示",
+                        "保留被撤回的消息，并按提示方式显示标记",
                         AntiRecallSettings.DEFAULT_ENABLE
                     )
                     InsetDivider()
@@ -12875,23 +12891,61 @@ internal fun AntiRecallMiuixPage(
                     PopupChoiceRow(
                         title = "提示方式",
                         summary = if (noticeStyle == AntiRecallSettings.NOTICE_STYLE_BADGE) {
-                            "在消息气泡后面显示「已撤回」小字"
+                            "在消息气泡后面显示「已撤回」徽标"
                         } else {
                             "在被撤回消息下方插入提示"
                         },
                         options = listOf(
                             PopupChoice("下方提示", AntiRecallSettings.NOTICE_STYLE_NOTICE),
-                            PopupChoice("气泡后小字「已撤回」", AntiRecallSettings.NOTICE_STYLE_BADGE)
+                            PopupChoice("气泡后徽标", AntiRecallSettings.NOTICE_STYLE_BADGE)
                         ),
                         currentValue = noticeStyle,
                         onValueChanged = { selected ->
                             noticeStyle = selected
                             sp.edit().putString(AntiRecallSettings.KEY_NOTICE_STYLE, selected).apply()
-                            if (selected != AntiRecallSettings.NOTICE_STYLE_BADGE) {
-                                AntiRecallBadgeRuntime.clearAll()
-                            }
+                            AntiRecallBadgeRuntime.refreshAll(context)
                         }
                     )
+                    InsetDivider()
+                    PopupChoiceRow(
+                        title = "徽标类型",
+                        summary = if (badgeType == AntiRecallSettings.BADGE_TYPE_ICON) {
+                            "在气泡后显示圆形删除图标"
+                        } else {
+                            "在气泡后显示「已撤回」文字"
+                        },
+                        options = listOf(
+                            PopupChoice("图标", AntiRecallSettings.BADGE_TYPE_ICON),
+                            PopupChoice("文本", AntiRecallSettings.BADGE_TYPE_TEXT)
+                        ),
+                        currentValue = badgeType,
+                        enabled = noticeStyle == AntiRecallSettings.NOTICE_STYLE_BADGE,
+                        onValueChanged = { selected ->
+                            badgeType = selected
+                            sp.edit().putString(AntiRecallSettings.KEY_BADGE_TYPE, selected).apply()
+                            AntiRecallBadgeRuntime.refreshAll(context)
+                        }
+                    )
+                    InsetDivider()
+                    ColorPickerRow(
+                        title = "徽标颜色",
+                        summary = "图标/文字颜色，例如粉色 #E58A9A；背景自动使用该颜色的浅色",
+                        value = badgeColor,
+                        allowGradient = false,
+                        onReset = {
+                            badgeColor = AntiRecallSettings.DEFAULT_BADGE_COLOR
+                            sp.edit().putString(
+                                AntiRecallSettings.KEY_BADGE_COLOR,
+                                AntiRecallSettings.DEFAULT_BADGE_COLOR
+                            ).apply()
+                            AntiRecallBadgeRuntime.refreshAll(context)
+                        }
+                    ) { next ->
+                        val value = next.take(9)
+                        badgeColor = value
+                        sp.edit().putString(AntiRecallSettings.KEY_BADGE_COLOR, value).apply()
+                        AntiRecallBadgeRuntime.refreshAll(context)
+                    }
                     InsetDivider()
                     VariableInputRow(
                         title = "提示文案",

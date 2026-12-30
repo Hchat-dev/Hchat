@@ -3,8 +3,10 @@ package h.Hchat.hooks.items.antirecall
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
@@ -125,6 +127,22 @@ internal object AntiRecallBadgeRuntime {
         synchronized(badges) { badges.clear() }
     }
 
+    /** 切换徽标类型/颜色或提示方式后，立即刷新当前会话里已经绑定的消息行。 */
+    fun refreshAll(context: Context) {
+        val snapshot = synchronized(boundMessages) { boundMessages.entries.map { it.key to it.value } }
+        clearAll()
+        if (!isBadgeMode(context)) return
+        snapshot.forEach { (view, message) ->
+            if (!isRecalled(context, message)) return@forEach
+            (view as? ViewGroup)?.post {
+                val current = boundMessages[view]
+                if (current == message && isBadgeMode(context) && isRecalled(context, current)) {
+                    (view as? ViewGroup)?.let { applyBadge(it, current) }
+                }
+            }
+        }
+    }
+
     private fun onMessageBound(context: FeatureContext, param: MethodHook.MethodHookParam) {
         val args = param.args ?: return
         val holder = args.getOrNull(0)?.takeIf { findRootView(it) != null }
@@ -178,7 +196,11 @@ internal object AntiRecallBadgeRuntime {
             }
             return
         }
-        val badge = RecallBadgeDrawable(row, target, CAPTION, message.isSelf)
+        val sp = prefs(row.context)
+        val iconMode = sp.getString(AntiRecallSettings.KEY_BADGE_TYPE, AntiRecallSettings.DEFAULT_BADGE_TYPE) ==
+            AntiRecallSettings.BADGE_TYPE_ICON
+        val color = parseBadgeColor(sp.getString(AntiRecallSettings.KEY_BADGE_COLOR, AntiRecallSettings.DEFAULT_BADGE_COLOR))
+        val badge = RecallBadgeDrawable(row, target, CAPTION, message.isSelf, iconMode, color)
         badge.attach(row, target)
         badges[row] = badge
     }
@@ -186,6 +208,14 @@ internal object AntiRecallBadgeRuntime {
     private fun clearBadge(row: View) {
         val badge = badges.remove(row) ?: return
         (row as? ViewGroup)?.let { badge.remove(it) }
+    }
+
+    private fun parseBadgeColor(raw: String?): Int {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return Color.parseColor(AntiRecallSettings.DEFAULT_BADGE_COLOR)
+        val normalized = if (text.startsWith("#")) text else "#$text"
+        return runCatching { Color.parseColor(normalized) }
+            .getOrDefault(Color.parseColor(AntiRecallSettings.DEFAULT_BADGE_COLOR))
     }
 
     private fun isRecalled(context: Context, message: BoundMessage): Boolean {
@@ -555,15 +585,20 @@ internal object AntiRecallBadgeRuntime {
         row: ViewGroup,
         target: View,
         private var caption: String,
-        private val sent: Boolean
+        private val sent: Boolean,
+        private val iconMode: Boolean,
+        color: Int
     ) : Drawable(), View.OnLayoutChangeListener {
         private val rowRef = WeakReference(row)
         private val targetRef = WeakReference(target)
         private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val icon = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val trashPath = Path()
         private val box = Rect()
         private val gap: Int
         private val height: Int
+        private val iconSize: Int
         private val originalBottom: Int
         private val originalAlpha: Float
         private val baseline: Float
@@ -575,17 +610,46 @@ internal object AntiRecallBadgeRuntime {
             originalAlpha = target.alpha
             originalBottom = row.paddingBottom
             val dm = row.resources.displayMetrics
-            val dark = row.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-                Configuration.UI_MODE_NIGHT_YES
-            text.setColor(if (dark) 0xffd4d4d4.toInt() else 0xffffffff.toInt())
+            val foreground = Color.argb(
+                Color.alpha(color).takeIf { it != 0 } ?: 0xFF,
+                Color.red(color), Color.green(color), Color.blue(color)
+            )
+            text.color = foreground
             text.textAlign = Paint.Align.CENTER
             val scaled = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f, dm)
             text.textSize = minOf(scaled, 11f * 1.35f * dm.density)
-            fill.color = if (dark) 0xff3a3c3f.toInt() else 0xff7a7a7a.toInt()
+            icon.color = foreground
+            icon.style = Paint.Style.STROKE
+            icon.strokeCap = Paint.Cap.ROUND
+            icon.strokeJoin = Paint.Join.ROUND
+            // 参考 WCX 的浅色圆形/胶囊背景：取徽标主色的低透明度版本。
+            fill.color = Color.argb(0x33, Color.red(color), Color.green(color), Color.blue(color))
             fill.isAntiAlias = true
             gap = maxOf(1, Math.round(5f * dm.density))
-            height = Math.ceil((text.descent() - text.ascent()).toDouble()).toInt() + gap
-            baseline = (height - text.descent() - text.ascent()) / 2f
+            iconSize = maxOf(1, Math.round(28f * dm.density))
+            if (iconMode) {
+                height = iconSize
+                baseline = 0f
+            } else {
+                height = Math.ceil((text.descent() - text.ascent()).toDouble()).toInt() + gap
+                baseline = (height - text.descent() - text.ascent()) / 2f
+            }
+            buildTrashPath()
+        }
+
+        private fun buildTrashPath() {
+            trashPath.apply {
+                reset()
+                moveTo(0.29f, 0.30f); lineTo(0.71f, 0.30f)
+                moveTo(0.41f, 0.30f); lineTo(0.41f, 0.23f)
+                quadTo(0.41f, 0.18f, 0.46f, 0.18f); lineTo(0.54f, 0.18f)
+                quadTo(0.59f, 0.18f, 0.59f, 0.23f); lineTo(0.59f, 0.30f)
+                moveTo(0.35f, 0.38f); lineTo(0.65f, 0.38f)
+                lineTo(0.62f, 0.77f); quadTo(0.615f, 0.82f, 0.57f, 0.82f)
+                lineTo(0.43f, 0.82f); quadTo(0.385f, 0.82f, 0.38f, 0.77f); close()
+                moveTo(0.45f, 0.47f); lineTo(0.45f, 0.71f)
+                moveTo(0.55f, 0.47f); lineTo(0.55f, 0.71f)
+            }
         }
 
         fun caption(value: String) {
@@ -656,10 +720,16 @@ internal object AntiRecallBadgeRuntime {
                 return
             }
             // 预留头像列；自己发送的气泡始终在气泡下方右对齐，避免短气泡放不下时压住头像/气泡。
-            var max = (row.width - 2 * gap).coerceAtLeast(0)
-            if (sent) max = minOf(max, (box.right - 2 * gap).coerceAtLeast(0))
-            visible = TextUtils.ellipsize(caption, text, max.toFloat(), TextUtils.TruncateAt.END).toString()
-            val width = Math.ceil(text.measureText(visible).toDouble()).toInt() + 2 * gap
+            val width: Int
+            if (iconMode) {
+                width = iconSize
+                visible = caption
+            } else {
+                var max = (row.width - 2 * gap).coerceAtLeast(0)
+                if (sent) max = minOf(max, (box.right - 2 * gap).coerceAtLeast(0))
+                visible = TextUtils.ellipsize(caption, text, max.toFloat(), TextUtils.TruncateAt.END).toString()
+                width = Math.ceil(text.measureText(visible).toDouble()).toInt() + 2 * gap
+            }
             val position = BadgePosition.place(
                 row.width, row.height, box.right, box.bottom,
                 width, height, gap, sent
@@ -677,7 +747,20 @@ internal object AntiRecallBadgeRuntime {
 
         override fun draw(canvas: Canvas) {
             val rect = bounds
-            if (rect.isEmpty || visible.isEmpty()) return
+            if (rect.isEmpty) return
+            if (iconMode) {
+                val radius = height / 2f
+                canvas.drawCircle(rect.exactCenterX(), rect.exactCenterY(), radius, fill)
+                val scale = iconSize * 0.62f
+                icon.strokeWidth = 0.075f
+                canvas.save()
+                canvas.translate(rect.exactCenterX() - scale / 2f, rect.exactCenterY() - scale / 2f)
+                canvas.scale(scale, scale)
+                canvas.drawPath(trashPath, icon)
+                canvas.restore()
+                return
+            }
+            if (visible.isEmpty()) return
             val radius = height / 2f
             canvas.drawRoundRect(
                 rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(),
@@ -692,12 +775,14 @@ internal object AntiRecallBadgeRuntime {
         override fun setAlpha(alpha: Int) {
             fill.alpha = alpha
             text.alpha = alpha
+            icon.alpha = alpha
             invalidateSelf()
         }
 
         override fun setColorFilter(colorFilter: ColorFilter?) {
             fill.colorFilter = colorFilter
             text.colorFilter = colorFilter
+            icon.colorFilter = colorFilter
         }
     }
 }
