@@ -384,12 +384,12 @@ public class ModuleEntry extends XposedModule {
         complete &= registry.installForOwner(SkipMiniProgramVideoAdsFeature.ID,
                 () -> SkipMiniProgramVideoAdsFeature.isEnabled(context),
                 () -> SkipMiniProgramVideoAdsFeature.install(context, classLoader));
-        if (!registry.installForOwner(SkipGlobalMiniProgramSplashAdsFeature.ID,
-                () -> SkipGlobalMiniProgramSplashAdsFeature.isEnabled(context),
-                () -> SkipGlobalMiniProgramSplashAdsFeature.installCached(context, classLoader))) {
-            complete = false;
-            registry.preventHotReload("小程序开屏任务已调度");
-            SkipGlobalMiniProgramSplashAdsFeature.scheduleAppBrandProcessHook(context, classLoader);
+        if (!SkipGlobalMiniProgramSplashAdsFeature.installChildProcessHook(context, classLoader)) {
+            if (SkipGlobalMiniProgramSplashAdsFeature.isEnabledChildProcess(context)) {
+                complete = false;
+                registry.preventHotReload("小程序开屏任务已调度");
+                SkipGlobalMiniProgramSplashAdsFeature.scheduleAppBrandProcessHook(context, classLoader);
+            }
         }
         complete &= registry.installForOwner(FakeLocationFeature.ID, () -> FakeLocationFeature.isEnabled(context),
                 () -> FakeLocationFeature.installCached(context, classLoader));
