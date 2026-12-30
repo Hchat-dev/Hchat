@@ -24,7 +24,9 @@ class VoicePanelFeature : LiveHookFeature(VoicePanelSettings.PREFS_NAME, VoicePa
     override fun enabled(context: FeatureContext) = VoicePanelSettings.enabled(context.hostContext())
 
     override fun installHooks(context: FeatureContext): Boolean {
-        val current = trigger ?: VoicePanelTrigger(context) { VoicePanelDialog.show(it) }
+        val current = trigger ?: VoicePanelTrigger(context) { activity, draft ->
+            VoicePanelDialog.show(activity, draft = draft)
+        }
         trigger = current
         return current.install()
     }
@@ -56,6 +58,15 @@ internal object VoicePanelSettings {
     const val WAVEFORM = "waveform"
     const val TOOLS = "tools"
     const val HIDDEN = "hidden_tools"
+    const val LAYOUT = "layout"
+    const val COLUMNS = "columns"
+    const val ICON_ONLY = "icon_only"
+    const val FOLLOW_GLASS = "follow_glass"
+    const val RECENT_ENABLED = "recent_enabled"
+    const val RECENT_DAYS = "recent_days"
+    const val RECORD_TEMP = "record_temp"
+    const val CLEAR_DRAFT = "clear_draft"
+    const val EXPANDED = "expanded"
 
     fun preferences(context: Context) = HchatStorage.preferences(context, PREFS_NAME)
     fun enabled(context: Context) = preferences(context).getBoolean(ENABLE, false)

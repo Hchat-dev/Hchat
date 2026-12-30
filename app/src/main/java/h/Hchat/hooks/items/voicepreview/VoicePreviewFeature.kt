@@ -18,6 +18,7 @@ import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.items.selectedmessages.SelectedMessageSnapshot
 import h.Hchat.hooks.items.voicepanel.VoicePanelSettings
 import h.Hchat.ui.miuix.VoicePanelDialog
+import h.Hchat.ui.miuix.VoicePanelSource
 import h.Hchat.media.AudioTransformBridge
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.ui.miuix.VoiceForwardMiuixDialog
@@ -145,7 +146,9 @@ private class VoicePreviewRuntime(
         val menu = args.getOrNull(0) ?: return
         val view = args.getOrNull(1) as? View ?: return
         val message = resolveNativeMessage(view.tag) ?: return
-        if (!isVoiceMessage(message)) return
+        val type = readNumber(message, "getType", "field_type", "type")?.toInt() ?: return
+        val voice = WeChatMessageTypes.isVoice(type)
+        if (!voice && !(panel && WeChatMessageTypes.isChatVideo(type))) return
         val binding = MenuMessageBinding(messageId(message), message)
         if (binding.msgId <= 0L) return
         fun bind(id: Int, title: String) {
@@ -153,18 +156,25 @@ private class VoicePreviewRuntime(
             messagesByMenuItem[item] = binding
             messagesByMenuGroup[item.groupId] = binding
         }
+        if (!voice) {
+            bind(EXTRACT_ID, "提取视频音轨[H]")
+            return
+        }
         if (preview) bind(MENU_ITEM_ID, MENU_TITLE)
-        if (panel) bind(ADD_TO_PACK_ID, "添加到语音包[H]")
+        if (panel) {
+            bind(ADD_TO_PACK_ID, "添加到语音包[H]")
+            bind(TRIM_ID, "裁剪语音[H]")
+        }
     }
 
     private fun handlePreviewClick(param: MethodHook.MethodHookParam) {
         val item = param.args?.firstNotNullOfOrNull { it as? MenuItem } ?: return
-        when (item.itemId) {
+        val action = item.itemId
+        when (action) {
             MENU_ITEM_ID -> if (!enabled()) return
-            ADD_TO_PACK_ID -> if (!VoicePanelSettings.enabled(context.hostContext())) return
+            ADD_TO_PACK_ID, TRIM_ID, EXTRACT_ID -> if (!VoicePanelSettings.enabled(context.hostContext())) return
             else -> return
         }
-        val addToPack = item.itemId == ADD_TO_PACK_ID
         val activity = WeChatApis.currentActivity()?.currentActivity()
         val binding = consumeMenuMessageBinding(item)
         if (activity == null || binding == null) {
@@ -173,13 +183,25 @@ private class VoicePreviewRuntime(
         }
         main.post {
             if (!activity.isFinishing && !activity.isDestroyed) {
-                showPreview(activity, binding.nativeMessage, addToPack)
+                showPreview(activity, binding.nativeMessage, action)
             }
         }
     }
 
-    private fun showPreview(activity: Activity, message: Any, addToPack: Boolean) {
+    private fun showPreview(activity: Activity, message: Any, action: Int) {
         val snapshot = SelectedMessageSnapshot.fromNative(message)
+        if (action == EXTRACT_ID) {
+            val video = snapshot?.takeIf { WeChatMessageTypes.isChatVideo(it.type) }?.let {
+                val videos = WeChatApis.media()?.videos()
+                listOfNotNull(it.retransmit?.fileName, it.imagePath).distinct().firstNotNullOfOrNull { token ->
+                    File(token).takeIf(File::isFile)
+                        ?: videos?.resolvePathToken(token)?.let(::File)?.takeIf(File::isFile)
+                }
+            }
+            if (video == null) toast(activity, "请先在聊天中下载视频")
+            else VoicePanelDialog.show(activity, VoicePanelSource.Video(video))
+            return
+        }
         if (snapshot == null || !WeChatMessageTypes.isVoice(snapshot.type)) {
             toast(activity, "语音文件不存在或尚未下载")
             return
@@ -190,8 +212,9 @@ private class VoicePreviewRuntime(
             return
         }
 
-        if (addToPack) {
-            VoicePanelDialog.show(activity, source)
+        if (action == ADD_TO_PACK_ID || action == TRIM_ID) {
+            val entry = if (action == ADD_TO_PACK_ID) VoicePanelSource.Save(source) else VoicePanelSource.Trim(source)
+            VoicePanelDialog.show(activity, entry)
             return
         }
         previewDialog?.close()
@@ -261,11 +284,6 @@ private class VoicePreviewRuntime(
         return File(context.hostContext().cacheDir, "hchat_voice_preview").apply {
             if (!isDirectory) mkdirs()
         }
-    }
-
-    private fun isVoiceMessage(message: Any): Boolean {
-        val type = readNumber(message, "getType", "field_type", "type")?.toInt() ?: return false
-        return WeChatMessageTypes.isVoice(type)
     }
 
     private fun resolveNativeMessage(source: Any?): Any? {
@@ -408,6 +426,8 @@ private class VoicePreviewRuntime(
     private companion object {
         const val MENU_ITEM_ID = 0x48435650
         const val ADD_TO_PACK_ID = 0x48435641
+        const val TRIM_ID = 0x48435654
+        const val EXTRACT_ID = 0x48435645
         const val MENU_TITLE = "预览语音[H]"
         const val CACHE_PREFIX = "hchat_voice_preview_"
         const val FILE_TYPE_MP3 = 2

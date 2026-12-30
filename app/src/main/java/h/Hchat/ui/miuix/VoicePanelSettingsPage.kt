@@ -108,18 +108,46 @@ internal fun VoicePanelSettingsPage(context: Context, provider: FeatureSettingsP
                                 prefs.edit().putBoolean(Settings.DIRECT, direct).apply()
                             })
                         SwitchRow(prefs, Settings.CLOSE, "发送后自动收起", "", false)
+                        SwitchRow(prefs, Settings.CLEAR_DRAFT, "转语音发送后清空草稿",
+                            "仅在发送成功且合成文本和输入框内容均与原草稿一致时清空", false)
                         SwitchRow(prefs, Settings.REMEMBER, "记住上次打开的标签", "", true)
                     } }
                     1 -> item { SettingsCard {
                         var height by remember { mutableStateOf(prefs.getInt(Settings.HEIGHT, 0).toString()) }
-                        PopupChoiceRow("面板高度", "", listOf(PopupChoice("自动", "0"), PopupChoice("紧凑", "1"),
+                        PopupChoiceRow("面板高度", "上滑拉手展开，下滑收起，再下滑关闭", listOf(PopupChoice("自动", "0"), PopupChoice("紧凑", "1"),
                             PopupChoice("较高", "2")), height, {
                             height = it
-                            prefs.edit().putInt(Settings.HEIGHT, it.toInt()).apply()
+                            prefs.edit().putInt(Settings.HEIGHT, it.toInt()).putBoolean(Settings.EXPANDED, false).apply()
                         })
                         SwitchRow(prefs, Settings.GLASS, "液态玻璃效果", "", false)
+                        SwitchRow(prefs, Settings.FOLLOW_GLASS, "跟随悬浮底栏玻璃样式", "使用悬浮聊天底栏的模糊、透明度和折射设置", false)
                         SwitchRow(prefs, Settings.DURATION, "显示语音时长", "", true)
-                        SwitchRow(prefs, Settings.WAVEFORM, "显示语音波形", "试听时显示短语音波形", true)
+                        SwitchRow(prefs, Settings.WAVEFORM, "显示语音波形", "试听时可拖动进度，长音频显示进度条", true)
+                        var layout by remember { mutableStateOf(prefs.getString(Settings.LAYOUT, "list").orEmpty()) }
+                        InsetDivider()
+                        PopupChoiceRow(
+                            "语音列表布局", "列表适合较长名称，宫格适合快捷语音包",
+                            listOf(
+                                PopupChoice("列表", "list"),
+                                PopupChoice("宫格", "grid"),
+                                PopupChoice("紧凑", "compact")
+                            ), layout, {
+                                layout = it
+                                prefs.edit().putString(Settings.LAYOUT, it).apply()
+                            }
+                        )
+                        var columns by remember { mutableStateOf(prefs.getInt(Settings.COLUMNS, 3).toString()) }
+                        if (layout == "grid") {
+                            PopupChoiceRow(
+                                "宫格列数", "语音包宫格每行显示的数量",
+                                listOf(2, 3, 4).map { PopupChoice("$it 列", it.toString()) },
+                                columns, {
+                                    columns = it
+                                    prefs.edit().putInt(Settings.COLUMNS, it.toInt()).apply()
+                                }
+                            )
+                        }
+                        SwitchRow(prefs, Settings.ICON_ONLY, "底部工具栏只显示图标", "", false)
                     } }
                     else -> {
                         item { SettingsCard {
@@ -139,6 +167,32 @@ internal fun VoicePanelSettingsPage(context: Context, provider: FeatureSettingsP
                                         Toast.makeText(context, "清空失败", Toast.LENGTH_SHORT).show()
                                     }
                                 }
+                            }
+                            var recentEnabled by remember {
+                                mutableStateOf(prefs.getBoolean(Settings.RECENT_ENABLED, true))
+                            }
+                            SwitchRow(recentEnabled, "记录最近使用", "关闭后隐藏并停止保存面板发送历史") {
+                                recentEnabled = it
+                                prefs.edit().putBoolean(Settings.RECENT_ENABLED, it).apply()
+                            }
+                            if (recentEnabled) {
+                                var recentDays by remember { mutableStateOf(prefs.getInt(Settings.RECENT_DAYS, 0).toString()) }
+                                PopupChoiceRow(
+                                    "最近使用保留时间", "自动清理超过期限的记录",
+                                    listOf(
+                                        PopupChoice("永久", "0"),
+                                        PopupChoice("7 天", "7"),
+                                        PopupChoice("30 天", "30"),
+                                        PopupChoice("90 天", "90")
+                                    ), recentDays, {
+                                        recentDays = it
+                                        prefs.edit().putInt(Settings.RECENT_DAYS, it.toInt()).apply()
+                                    }
+                                )
+                                SwitchRow(
+                                    prefs, Settings.RECORD_TEMP, "保留临时结果",
+                                    "记录从本地导入、录音、合成、裁剪、合并和视频提取后发送的语音", true
+                                )
                             }
                         } }
                         item { SmallTitle(text = "快捷工具排序与显示") }

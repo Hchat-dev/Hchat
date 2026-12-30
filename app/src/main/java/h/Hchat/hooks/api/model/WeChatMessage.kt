@@ -1,5 +1,7 @@
 package h.Hchat.hooks.api.model
 
+import h.Hchat.utils.XmlValueReader
+
 class WeChatMessage(
     @JvmField val msgId: Long,
     @JvmField val msgSvrId: Long,
@@ -67,8 +69,8 @@ class WeChatMessage(
     fun getContent(): String = content
 
     fun getMsgSource(): String {
+        if (msgSource.isNotBlank()) return unescapeXml(msgSource)
         val raw = firstNotBlank(
-            msgSource,
             xmlSection(content, "msgsource"),
             xmlSection(bodyContent(), "msgsource"),
             xmlSection(reserved, "msgsource")
@@ -168,7 +170,7 @@ class WeChatMessage(
 
     fun isShareCard(): Boolean = type == 42 || type == 66
 
-    fun isVoip(): Boolean = type == 50 || type == 1000052 || type == 1000053
+    fun isVoip(): Boolean = WeChatMessageTypes.isVoip(type)
 
     fun isVoipVoice(): Boolean = type == 50 || type == 1000052
 
@@ -182,29 +184,17 @@ class WeChatMessage(
         content.contains("revoke_msg", ignoreCase = true) ||
         content.contains("撤回")
 
-    fun isRedPacket(): Boolean {
-        val raw = bodyContent()
-        val nativeUrl = xmlTag(raw, "nativeurl").lowercase()
-        return nativeUrl.contains("receivehongbao", ignoreCase = true) ||
-            nativeUrl.contains("wxhb", ignoreCase = true) ||
-            nativeUrl.contains("hongbao", ignoreCase = true) ||
-            raw.contains("receivehongbao", ignoreCase = true) ||
-            raw.contains("wxhb_personalreceive", ignoreCase = true) ||
-            raw.contains("/hongbao/", ignoreCase = true) ||
-            xmlTag(raw, "type") == "2001"
-    }
+    fun isRedPacket(): Boolean = isApp() && hasRedPacketMarker(content, nativeUrl())
 
     fun isTransfer(): Boolean {
-        val raw = bodyContent()
-        val appType = appMsgType()
-        return (isApp() && (appType == 2000 || appType == 2011)) ||
-            (raw.contains("<wcpayinfo>", ignoreCase = true) &&
-                (raw.contains("<transferid>", ignoreCase = true) ||
-                raw.contains("<transcationid>", ignoreCase = true) ||
-                raw.contains("<transactionid>", ignoreCase = true) ||
-                raw.contains("transfer_id=", ignoreCase = true) ||
-                raw.contains("trans_id=", ignoreCase = true) ||
-                raw.contains("transferoperation", ignoreCase = true)))
+        if (!isApp()) return false
+        return when (appMsgType()) {
+            2000, 2011 -> true
+            0 -> content.contains("<wcpayinfo") &&
+                (transferField("transferid", "transfer_id", "trans_id").isNotBlank() ||
+                    transferField("transcationid", "transactionid", "transaction_id").isNotBlank())
+            else -> false
+        }
     }
 
     fun isQuote(): Boolean {
@@ -240,11 +230,18 @@ class WeChatMessage(
 
     fun isMiniProgram(): Boolean = isApp() && (appMsgType() == 33 || appMsgType() == 36)
 
-    fun appMsgType(): Int = xmlTag(bodyContent(), "type").toIntOrNull() ?: 0
+    private var cachedAppMsgType: Int? = null
+
+    fun appMsgType(): Int {
+        cachedAppMsgType?.let { return it }
+        val value = XmlValueReader.getAppMsgValue(content, "type").toIntOrNull() ?: 0
+        cachedAppMsgType = value
+        return value
+    }
 
     fun getAppMsgType(): Int = appMsgType()
 
-    fun nativeUrl(): String = xmlTag(bodyContent(), "nativeurl")
+    fun nativeUrl(): String = if (isApp()) XmlValueReader.getAppMsgValue(content, "nativeurl") else ""
 
     fun getImageMsg(): WeChatImageMsg? {
         if (!isImage()) return null
@@ -335,19 +332,25 @@ class WeChatMessage(
         )
     }
 
+    private fun transferField(vararg names: String): String {
+        for (name in names) {
+            val value = XmlValueReader.getAppMsgValue(content, name)
+            if (value.isNotBlank()) return value
+        }
+        return ""
+    }
+
     fun getTransferMsg(): WeChatTransferMsg? {
         if (!isTransfer()) return null
-        val raw = bodyContent()
-        val fee = firstNotBlank(xmlTag(raw, "total_fee"), xmlTag(raw, "feederval"), xmlTag(raw, "fee")).toLongOrNull() ?: 0L
         return WeChatTransferMsg(
-            transactionId = firstNotBlank(xmlTag(raw, "transcationid"), xmlTag(raw, "transactionid"), xmlTag(raw, "transaction_id")),
-            transId = firstNotBlank(xmlTag(raw, "transferid"), xmlTag(raw, "transfer_id"), xmlTag(raw, "trans_id")),
-            payer = firstNotBlank(xmlTag(raw, "payer_username"), xmlTag(raw, "payerusername"), xmlTag(raw, "username"), sendTalker()),
-            receiver = firstNotBlank(xmlTag(raw, "receiver_username"), xmlTag(raw, "receiverusername")),
-            invalidTime = xmlTag(raw, "invalidtime").toLongOrNull() ?: 0L,
-            fee = fee,
-            description = firstNotBlank(xmlTag(raw, "pay_memo"), xmlTag(raw, "feedesc"), xmlTag(raw, "desc"), xmlTag(raw, "title")),
-            rawXml = extractXml(raw)
+            transactionId = transferField("transcationid", "transactionid", "transaction_id"),
+            transId = transferField("transferid", "transfer_id", "trans_id"),
+            payer = transferField("payer_username", "payerusername", "username").ifBlank { sendTalker() },
+            receiver = transferField("receiver_username", "receiverusername"),
+            invalidTime = transferField("invalidtime").toLongOrNull() ?: 0L,
+            fee = transferField("total_fee", "feederval", "fee").toLongOrNull() ?: 0L,
+            description = transferField("pay_memo", "feedesc", "desc", "title"),
+            rawXml = extractXml(content)
         )
     }
 
@@ -509,6 +512,18 @@ class WeChatMessage(
                 raw.contains("<objectNonceId>", ignoreCase = true)
         }
 
+        // 引用、转发和网页正文都可能包含红包协议文字，只有当前 AppMsg 的支付字段可用于识别。
+        @JvmStatic
+        fun hasRedPacketMarker(xml: String?, nativeUrl: String?): Boolean {
+            if (xml.isNullOrEmpty() || '<' !in xml) return false
+            if (nativeUrl.isNullOrBlank() && !xml.contains("2001")) return false
+            val appType = XmlValueReader.getAppMsgValue(xml, "type")
+            if (appType.isNotEmpty()) return appType == "2001"
+            val path = nativeUrl?.substringBefore('?')?.lowercase() ?: return false
+            return (path.startsWith("weixin://") || path.startsWith("wxpay://")) &&
+                (path.contains("hongbao") || path.contains("wxhb"))
+        }
+
         @JvmStatic
         fun inferType(content: String?): Int {
             val raw = content.orEmpty()
@@ -639,7 +654,7 @@ class WeChatMessage(
 
         @JvmStatic
         fun xmlTag(xml: String?, tag: String): String {
-            if (xml.isNullOrBlank() || tag.isBlank()) return ""
+            if (xml == null || '<' !in xml || tag.isBlank()) return ""
             val cdata = Regex("<$tag><!\\[CDATA\\[(.*?)]]></$tag>", RegexOption.IGNORE_CASE)
                 .find(xml)
             if (cdata != null) return cdata.groupValues[1]
@@ -650,7 +665,7 @@ class WeChatMessage(
 
         @JvmStatic
         fun xmlSection(xml: String?, tag: String): String {
-            if (xml.isNullOrBlank() || tag.isBlank()) return ""
+            if (xml == null || '<' !in xml || tag.isBlank()) return ""
             val section = Regex("<$tag\\b[^>]*>(.*?)</$tag>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                 .find(xml)
             return section?.groupValues?.getOrNull(1)?.trim().orEmpty()
@@ -666,7 +681,7 @@ class WeChatMessage(
         @JvmStatic
         fun msgSourceValue(source: String?, key: String): String {
             val raw = unescapeXml(source.orEmpty())
-            if (raw.isBlank() || key.isBlank()) return ""
+            if ('=' !in raw || key.isBlank()) return ""
             val escaped = Regex.escape(key)
             val patterns = arrayOf(
                 Regex("$escaped\\s*=\\s*(['\"])(.*?)\\1", RegexOption.IGNORE_CASE),

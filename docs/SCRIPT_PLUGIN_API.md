@@ -528,9 +528,9 @@ Hchat 传给 `onHandleMsg(...)` 的消息对象兼容 `me.hd.wauxv.data.bean.Msg
 | `isApp()` | 是否应用消息。 |
 | `isAppMsg()` | 是否应用消息，等同于 `isApp()`。 |
 | `isSystem()` | 是否系统消息。 |
-| `isRedPacket()` | 是否红包消息。 |
+| `isRedPacket()` | 当前 AppMsg 是否为红包。普通文字和引用中的红包内容会被忽略。 |
 | `isRedBag()` | 是否红包消息，等同于 `isRedPacket()`。 |
-| `isTransfer()` | 是否转账消息。 |
+| `isTransfer()` | 当前 AppMsg 是否为转账。`getTransferMsg()` 仅读取当前消息的转账字段。 |
 | `isQuote()` | 是否引用消息。 |
 | `isFile()` | 是否文件消息。 |
 | `isLink()` | 是否链接消息。 |

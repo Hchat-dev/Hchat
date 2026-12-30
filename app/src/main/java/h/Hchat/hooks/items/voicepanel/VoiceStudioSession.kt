@@ -29,7 +29,7 @@ internal class VoiceStudioSession(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    data class Result(val file: File, val title: String)
+    data class Result(val file: File, val title: String, val synthesizedText: String? = null)
 
     var result by mutableStateOf<Result?>(null)
         private set
@@ -46,10 +46,9 @@ internal class VoiceStudioSession(
     private var job: Job? = null
     private val closed = AtomicBoolean(false)
 
-    fun synthesize(text: String, engine: String, voice: String) {
+    fun synthesize(text: String, engine: String, voice: String, rate: Float) {
         val useTts = TextVoiceSettings.isTtsEngine(engine)
-        produce("正在合成", if (useTts) ".wav" else ".mp3", text.take(24)) { output ->
-            val rate = TextVoiceSettings.selectedSpeechRate(context)
+        produce("正在合成", if (useTts) ".wav" else ".mp3", text.take(24), text) { output ->
             runInterruptible {
                 if (useTts) {
                     val synthesizer = AndroidTtsFileSynthesizer(context)
@@ -70,7 +69,7 @@ internal class VoiceStudioSession(
         }
     }
 
-    fun trim(source: File, start: Long, end: Long) {
+    fun trim(source: File, start: Long, end: Long, adjustments: VoiceAdjustments) {
         produce("正在裁剪", ".silk", "裁剪片段") { output ->
             AudioTransformSegmenter.prepare(
                 bridge = AudioTransformBridge(),
@@ -81,10 +80,13 @@ internal class VoiceStudioSession(
                 startMillis = start,
                 endMillis = end,
                 cancelled = closed,
+                editPcm = if (adjustments.enabled) { pcm, rate -> adjustments.apply(pcm, rate, closed) } else null,
                 onProgress = {}
             ).use { batch ->
                 val segment = batch.segments.single().file
-                if (!segment.renameTo(output)) segment.copyTo(output, overwrite = true)
+                if (!segment.renameTo(output)) {
+                    segment.copyTo(output, overwrite = true)
+                }
             }
         }
     }
@@ -124,7 +126,13 @@ internal class VoiceStudioSession(
         stopSignal?.complete(Unit)
     }
 
-    private fun produce(status: String, suffix: String, title: String, block: suspend CoroutineScope.(File) -> Unit) {
+    private fun produce(
+        status: String,
+        suffix: String,
+        title: String,
+        synthesizedText: String? = null,
+        block: suspend CoroutineScope.(File) -> Unit
+    ) {
         if (closed.get() || processing.isNotEmpty()) return
         error = ""
         processing = status
@@ -139,7 +147,7 @@ internal class VoiceStudioSession(
                     target
                 }
                 reset()
-                result = Result(output, title)
+                result = Result(output, title, synthesizedText)
                 temporary = null
             } catch (cancelled: CancellationException) {
                 throw cancelled

@@ -334,14 +334,14 @@ WeChatApis.message().changes().subscribe(change -> {
 - 脚本插件的普通消息 `onHandleMsg` 不订阅 `observe()`，而是只订阅 `message` 数据库变化，以获得更稳定的本地 `msgId`；`onNewFriend` 优先监听 `fmessage_msginfo` 好友申请表，消息观察入口只补充归一化类型 `37` 的好友申请消息，不能把含相似票据字段的联系人名片 `42/66` 当成好友申请；其它脚本回调来源不受影响。
 - DB 出站补偿不能只 hook 微信 DB wrapper。手动发送消息可能直接走 `com.tencent.wcdb.database.SQLiteDatabase` 或系统 `android.database.sqlite.SQLiteDatabase` 的 `insertWithOnConflict/updateWithOnConflict/replace` 等方法，所以公共 `WeChatDatabaseListenerApi` 同时 hook wrapper、WCDB SQLiteDatabase 和 Android SQLiteDatabase，并从参数中泛化查找 table、ContentValues、where、whereArgs。微信 wrapper 的写入方法名会被混淆，必须按已横向确认的参数与返回值签名识别 insert/replace/update/delete，不能只匹配英文方法名。同一笔写入从 wrapper 委托到 WCDB/Android 或从 `insert` 委托到 `insertWithOnConflict` 时，使用线程内嵌套深度只派发最外层成功写入；不按时间窗口去重，后续独立写入仍会逐笔派发。启动早期 wrapper 尚未解析时可以先尝试通用 SQLite Hook，但只有真实 wrapper 至少一个写入方法完成 Hook 后才算可用；DexKit warmup 后通过独立任务补定位和有限重试，Hook 失败的方法不能提前写入成功集合，也不能被首次 `installed` 状态锁死。消息变更 API 和脚本消息监听必须等该可用状态成立后才能标记安装成功，同时接受 `message`、`message_*` 和 `*_message` 命名的消息表。
 - 同一条接收消息可能先以 `msgSvrId=0` 的半成品记录插入，再通过独立写入补齐服务端 ID、正文或媒体元数据。普通 `onHandleMsg` 仍按稳定消息 ID 去重；图片、视频和视频号下载必须使用独立媒体队列重新读取最新记录，不能让第一次半成品事件提前占用普通消息的 60 秒去重键。
-- PB 不可用时，业务可以按自身需要决定是否 fallback 到数据库层；红包助手有 fallback，自动收款没有 fallback。
+- PB 不可用时，`observe()` 可通过数据库新增消息补偿入站事件。红包助手在公共观察入口不可用时启用独立兜底。自动收款只订阅公共观察入口。
 
 类型规则：
 
 - PB 的外层 `type` 是微信自己用于 `s0.a(type)` 分发的消息类型，适合判断 `1` 文本、`3` 图片、`34` 语音、`43` 视频、`47` 表情、`48` 位置、`49` AppMsg、`10000/10002` 系统/撤回。
-- 红包、转账、引用、文件都不是单靠外层 type 判断。它们通常是外层 `49`，必须解析 `<appmsg><type>` 和对应 XML 子结构。
-- 红包识别依据：`<appmsg><type>2001</type>`、`nativeurl` 命中 `receivehongbao/wxhb/hongbao`、或内容包含 `receivehongbao`、`wxhb_personalreceive`、`/hongbao/`。不能把 `<wcpayinfo>` 单独当红包，因为转账也使用 `<wcpayinfo>`。
-- 转账识别依据：`<appmsg><type>2000</type>` / `2011`，以及 `<wcpayinfo>` 下的 `transcationid/transactionid/transferid/total_fee/payer_username/receiver_username` 等字段。8.0.49 / 8.0.58 / 8.0.66 / 8.0.72 / 8.0.74 已在微信 `AppMessage` 解析方法确认：`type=2000` 时微信读取 `.msg.appmsg.wcpayinfo.transcationid`、`.transferid`、`.invalidtime`、`.total_fee`、`.payer_username`、`.receiver_username`。
+- 红包和转账要求外层类型归一化为 `49`。`XmlValueReader.getAppMsgValue` 沿当前 `msg/appmsg/wcpayinfo` 路径读字段，兼容精简结构、CDATA 和 XML 实体，跳过引用、合并转发及网页正文里的同名标签。
+- 红包优先按当前 `appmsg/type=2001` 识别。缺少子类型时，只接受 `nativeurl` 中 `weixin://` 或 `wxpay://` 协议路径含 `hongbao` 或 `wxhb` 的消息。实际领取需要当前消息的链接。
+- 转账按当前 `appmsg/type=2000` 或 `2011` 识别。缺少子类型时按当前支付结构中的单号识别。自动收款要求交易号和转账号都有效，按账号和这两个单号去重。8.0.49 / 8.0.58 / 8.0.66 / 8.0.72 / 8.0.74 已在微信 `AppMessage` 解析方法确认：`type=2000` 时微信读取 `.msg.appmsg.wcpayinfo.transcationid`、`.transferid`、`.invalidtime`、`.total_fee`、`.payer_username`、`.receiver_username`。
 - 链接消息优先按 `<appmsg><type>4</type>` / `5` 判断。音乐消息按 `<appmsg><type>3</type>` / `76` 判断。数据库完整类型 `0x2D000031`、`0x2E000031`、`0x3A000031` 分别表示视频号动态、视频号名片和视频号直播；实时 AddMsg 仍可能只给归一化外层类型 `49`，此时必须按 `<appmsg><type>51</type>` 或明确的 `finderFeed/finderObject/finderUsername/objectId+objectNonceId` 结构识别。不能因为 XML 里出现普通 `finder/channels` 字符串就判视频号，否则链接、音乐、小程序会被误识别。
 - 引用消息识别依据：`<appmsg><type>57</type>` 和 `<refermsg>`。微信 `MsgQuoteItem` 对应字段是 `type/svrid/fromusr/chatusr/displayname/content/msgsource/strid/createtime/partialtext`；部分表情引用还会把原发送者写在 `emoji.fromusername` 属性中，解析引用发送者时优先使用该非群聊 ID，不能把引用所在群 ID 当作发送者。
 - 文件消息识别依据：`<appmsg><type>6</type>` 和 `<appattach>`。微信 AppMessage parser 确认字段包括 `totallen/attachid/filename/fileext/cdnattachurl/aeskey/cdnthumbaeskey/md5`。
@@ -728,7 +728,7 @@ WeChatSnsPostObserver.Subscription subscription =
 - `media().images().downloadCdn(...)`: 使用微信 Mars `CdnManager` 的 `C2CDownloadRequest` / `DownloadCallback` 和 `startC2CDownload` 提交图片 CDN fileid，写入 AES key、目标路径、文件类型、业务类型和应用类型。带 `WeChatImageApi.DownloadCallback` 的重载会在 `onC2CDownloadCompleted` 返回后校验 `errorCode == 0` 及目标文件已经非空落盘，再回调 `onSuccess(File)`；提交失败、下载失败和取消分别回调 `onError(String)`，无回调重载保持原有只返回是否成功提交的语义。已横向确认 8.0.49/58/66 使用 `CdnLogic` 内部请求与回调类，8.0.68/72/74/76 使用 `CdnManager` 内部类，七个版本的提交方法都稳定为 `CdnManager.startC2CDownload(request,callback): int`，完成方法都为 `onC2CDownloadCompleted(String,C2CDownloadResult)` 且结果对象包含 `errorCode`。管理器实例按实际 `CdnManager Class<?>` 隔离并允许初始与 Tinker ClassLoader 分别补装捕获 Hook；提交前优先从当前 ClassLoader 的 `MarsContext.getManager(CdnManager.class)` 获取新版实例，旧版从 `Mars2.getContext().getManager(CdnManager.class)` 获取，再回退静态实例扫描，避免微信分身因独立补丁 ClassLoader 未命中早期构造 Hook 而无法下载。DexFinder 定位结果随微信运行时 key 缓存。
 - `media().images().sendOriginal(...)` 复用同一静默发送入口并把图片模式设为原图，仅在调用方明确需要保留群发图片质量时使用；普通 `send(...)` 的既有压缩语义不变。`resolveBestAvailablePath(nativeMessage)` 通过 `[getBigPicPath] msg is null.` 唯一定位微信 `ImgInfoStorage` 的大图路径方法，优先返回本地完整原图或高清父图；`resolvePathToken(token)` 通过 `THUMBNAIL://`、`THUMBNAIL_DIRPATH://` 和 `read img buf failed:` 定位图片路径标识解析入口，在大图未下载或原图入口返回空时解析消息 `imgPath` 对应的本地中图/缩略图。路径可能是微信 VFS 引用而不是普通 `File`，API 会通过 `com.tencent.mm.vfs.w6/p6` 的静态 `InputStream(String)` 入口读取并落地到模块缓存后再返回，不能因 `File.isFile()` 为假而丢弃。两个入口及 storage/service getter 均纳入 `DexFinder` 运行时缓存，并已横向确认 8.0.49、8.0.58、8.0.66、8.0.68、8.0.72、8.0.74、8.0.76。
 - `media().voices().sendIf(talker, voicePath, durationMillis, canSubmit)` 在完成格式转换后、创建语音记录前，在主线程调用 canSubmit。返回 false 时结束本次发送并清理转换临时文件。语音面板通过它复核账号、会话、窗口和任务状态。
-- `media().favorites().voiceFile(localId)` 供模块内部在 IO 协程调用，按需下载并返回语音文件，失败返回 null。取消协程可结束等待，文件由微信或收藏缓存管理。
+- `media().favorites().voiceFile(localId, onWait)` 供模块内部在 IO 协程调用，按需下载并返回语音文件，失败返回 null。可选挂起回调 onWait 接收已等待的秒数。取消协程可结束等待，文件由微信或收藏缓存管理。
 - `media().voices().send(...)`: 已通过 `startRecord insert voicestg success`、`getAmrFullPath cost:`、`/cgi-bin/micromsg-bin/uploadvoice` 锚点确认 8.0.49、8.0.58、8.0.66、8.0.68、8.0.72、8.0.74、8.0.76、8.0.77、8.0.78；实现创建 voiceinfo、复制语音文件、完成本地消息并发送 `NetSceneUploadVoice`，不经过录音 UI；`send(talker, voicePath)` 会优先用模块 SilkCodec 读取 Silk/常见音频真实时长，再回退系统媒体元数据；`send(talker, voicePath, durationMillis)` 的第三个参数固定为毫秒。文件识别和外部音频转 Silk 在调用线程完成，微信内部 voiceinfo 与上传请求仍统一切到主线程，因此后台业务应从自己的工作线程调用该接口，避免外部音频转码阻塞界面。发送链路用真实时长判断是否走长语音/CDN，写入 `voiceinfo.VoiceLength` 的显示时长最多 60000ms，因此超过 60 秒的语音仍按真实文件发送，但微信 UI 只显示 60 秒。上传请求优先使用 DexKit 定位到的精确构造，构造失败时会枚举同一上传类中首参为 `String` 的构造并填入基础默认值兜底，同时日志输出上传类和构造签名，避免部分版本或热更新签名漂移导致语音发送失败。开启 `伪造语音时长` 后，微信原生录音器和该公共 API 发送的所有语音都会统一写入设置的显示时长，包括右滑复读、收藏语音、自动回复、红包回复、定时任务和脚本发送；调用方显式传入的时长仍用于真实发送链路与长语音/CDN判断，但不再覆盖全局伪造显示值。聊天语音转发和右滑复读共用 `VoiceMessageDurationResolver`；解析时优先读当前已持有原生消息对象显式字段，再解析语音 content 的原生 `fileName:duration:flag` 结构，新版本两处均无时长时通过按 FileName 查询原生语音信息对象并读取 `ContentValues["VoiceLength"]`，最后才使用默认时长。原生查询包装方法通过调用关系动态定位并缓存，不硬编码混淆类名或字段名。输入文件应为微信语音链路可识别的 AMR/SILK/SPX 类语音文件。`resolvePath(voiceFileName)` 是业务功能内部使用的辅助方法，用于把微信语音消息里的文件名解析为真实本地语音路径。
 - `media().voices().resolvePath(nativeMessage, fileName)`：聊天语音应优先传当前持有的原生消息，允许旧文件名为空。8.0.66 起可用的原生消息路径入口按消息 ID、会话和新旧存储状态解析；入口不可用或文件未就绪时才回退 `resolvePath(fileName)`。入口通过 `[f11]getVoiceFullPath, businessType: ` 锚点动态定位，命中及已确认不存在的结果都进入版本指纹缓存。完成语音记录兼容 49 的三参数、58–77 的四参数与 78 的五参数签名，78 新增的 `msgSource` 按微信自身复制语音调用传 `null`。语音转发按实际发送返回值报告结果，网络队列可用不代表本次发送成功。
 - `media().voices().playOriginal(...)` 直接使用微信原生 `SceneVoicePlayer` 播放已经落地的 Silk/AMR 语音文件，提供完成与错误回调；`pauseOriginalPlayback()`、`resumeOriginalPlayback()`、`stopOriginalPlayback()` 控制当前播放，`canPlayOriginal()` 用于检查定位状态。播放方法会切到微信主线程并按扬声器模式启动，微信播放器仍会自行处理耳机、蓝牙、音频焦点和格式识别。8.0.49、8.0.58、8.0.66、8.0.68、8.0.72、8.0.74、8.0.76 的播放器实例播放签名均为 `(String,boolean,boolean,int)->boolean`，运行时以 `MicroMsg.SceneVoicePlayer`、完整播放日志、暂停/继续/停止日志和签名定位并纳入 `DexFinder` 运行时缓存，不固定 `qi.j`、`bk.j`、`dk.j`、`il.j`、`sl.j` 等混淆类名。该接口只负责本地播放，不模拟语音气泡点击、不修改聊天 UI，也不负责下载文件；调用方应先通过消息存储和 `resolvePath(...)` 等待真实文件落地。
@@ -906,12 +906,14 @@ Object request = KavaReflector.newInstanceByArgs(clazz, args);
 发送微信内部网络请求。请求对象必须来自已确认的微信 NetScene 类，优先由 API 或业务模块通过 DexKit 解析后构造。
 
 ```java
-boolean ok = WeChatApis.runtime().network().send(request);
+boolean ok = WeChatApis.runtime().network().sendRequest(request);
 ```
 
 返回值会按微信网络队列真实返回归一化：`boolean` 直接使用原值，`int`/`Integer` 必须 `>= 0` 才算入队成功，负数表示微信网络队列拒绝或入队失败。业务模块不能把非空返回值直接当成功，否则会出现拍一拍这类“本地消息已插入、对方实际收不到”的误判。
 
-不要在业务模块里重复 hook 网络队列；网络发包器由 `WechatApiFeature` 初始化并缓存。DexKit 预热后会对网络队列主类及全部候选类执行增量补装，只 Hook 首参数类型具有 `getType(): int` 的请求队列方法，避免启动期先命中非执行类后让刷新、点赞等请求永久失去发包器。网络队列定位策略变化时必须递增独立的定位版本，命中同一微信运行时缓存时只重定位队列，不清空其它已确认描述符；反射发包异常或返回空值不能当作入队成功，必须让业务层进入已有重试路径。
+`WechatApiFeature` 统一初始化公共队列，并在 DexKit 预热后更新入口。发包参数必须具有 `getType(): int`，且与队列 `onSceneEnd` 的请求参数类型一致。优先通过 MMKernel 静态方法获取当前队列，缺少 getter 且静态字段无可用实例时才临时挂载一次性捕获 Hook。网络队列的 DexKit 定位策略变更时单独递增定位版本并保留其它有效描述符。
+
+`sendRequest` 每次只调用一次入队方法，空返回值或异常按失败处理。自动收款在发包前可短暂等待队列就绪，提交后停止自动重试。
 
 ## Media
 

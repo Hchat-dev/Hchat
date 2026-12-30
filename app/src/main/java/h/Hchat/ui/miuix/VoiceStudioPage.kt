@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,7 @@ import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.items.textspeech.TextSpeechEngineCatalog
 import h.Hchat.hooks.items.textspeech.TextSpeechVoiceCatalog
 import h.Hchat.hooks.items.textvoice.TextVoiceSettings
+import h.Hchat.hooks.items.voicepanel.VoiceAdjustments
 import h.Hchat.hooks.items.voicepanel.VoiceStudioSession
 import h.Hchat.ui.miuix.AudioTransformSettingsPage.AudioTransformPreviewEditor
 import h.Hchat.ui.miuix.AudioTransformSettingsPage.formatAudioTransformTime
@@ -46,26 +48,13 @@ import h.Hchat.utils.HLog
 import java.io.File
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal enum class VoiceStudioMode(val title: String) {
-    RECORD("录制语音"), TTS("文本转语音"), TRIM("裁剪音频")
-}
-
-@Composable
-internal fun VoiceStudioPlayButton(activity: Activity, file: File) {
-    AudioTransformPreviewEditor(
-        inputPath = file.absolutePath,
-        inputName = file.name,
-        clipEnabled = false,
-        clipStartMillis = 0L,
-        clipEndMillis = 0L,
-        enabled = rememberStudioActive(activity),
-        compactAutoPlay = true,
-        onRangeChange = { _, _, _ -> }
-    )
+    RECORD("录制语音"), TTS("文本转语音"), TRIM("裁剪与调音"), PREVIEW("试听与编辑")
 }
 
 @Composable
@@ -74,8 +63,12 @@ internal fun VoiceStudioPage(
     mode: VoiceStudioMode,
     input: File?,
     busy: Boolean,
-    onSend: (File, String) -> Unit,
+    initialText: String,
+    inputName: String,
+    onSend: (VoiceStudioSession.Result) -> Unit,
     onSave: (File, String) -> Unit,
+    onExport: (File, String) -> Unit,
+    onTrim: () -> Unit,
     onBack: () -> Unit
 ) = key(activity, mode, input) {
     val scope = rememberCoroutineScope()
@@ -83,7 +76,9 @@ internal fun VoiceStudioPage(
     DisposableEffect(session) { onDispose { session.close() } }
     val active = rememberStudioActive(activity, session::stopRecording)
     val enabled = active && !busy && session.processing.isEmpty()
-    val result = session.result
+    val result = if (mode == VoiceStudioMode.PREVIEW && input != null) {
+        VoiceStudioSession.Result(input, inputName)
+    } else session.result
     val scroll = rememberScrollState()
     LaunchedEffect(result) { scroll.scrollTo(0) }
     Column(Modifier.fillMaxWidth()) {
@@ -101,8 +96,9 @@ internal fun VoiceStudioPage(
             if (session.processing.isNotBlank() && session.recordingSince == 0L) StudioHint(session.processing)
             when (mode) {
                 VoiceStudioMode.RECORD -> RecordControls(activity, session, enabled)
-                VoiceStudioMode.TTS -> TextVoiceControls(activity, session, enabled)
+                VoiceStudioMode.TTS -> TextVoiceControls(activity, session, enabled, initialText)
                 VoiceStudioMode.TRIM -> TrimControls(input, session, enabled)
+                VoiceStudioMode.PREVIEW -> Unit
             }
             if (result != null) {
                 AudioTransformPreviewEditor(
@@ -126,11 +122,19 @@ internal fun VoiceStudioPage(
                     )
                     TextButton(
                         text = "发送",
-                        onClick = { onSend(result.file, result.title) },
+                        onClick = { onSend(result) },
                         modifier = Modifier.weight(1f),
                         enabled = enabled,
                         colors = ButtonDefaults.textButtonColorsPrimary()
                     )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    if (mode == VoiceStudioMode.PREVIEW) {
+                        Text("裁剪与调音", color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(enabled = enabled, onClick = onTrim).padding(12.dp))
+                    }
+                    Text("保存到本地", color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(enabled = enabled) { onExport(result.file, result.title) }.padding(12.dp))
                 }
             }
         }
@@ -152,15 +156,38 @@ private fun RecordControls(activity: Activity, session: VoiceStudioSession, enab
         return
     }
     var permissionHint by remember { mutableStateOf("") }
+    var requested by remember { mutableStateOf(false) }
+    var leftWindow by remember { mutableStateOf(false) }
+    val focused = LocalWindowInfo.current.isWindowFocused
+    // 仅恢复本次点击。切换页面或关闭面板会销毁这段状态。
+    LaunchedEffect(requested, focused, enabled) {
+        if (!requested) return@LaunchedEffect
+        if (!focused || !enabled) {
+            leftWindow = true
+            return@LaunchedEffect
+        }
+        if (!leftWindow) delay(1000)
+        requested = false
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            permissionHint = ""
+            session.startRecording()
+        } else permissionHint = "请允许微信使用麦克风后重试"
+    }
     if (permissionHint.isNotBlank()) StudioHint(permissionHint)
-    StudioAction(if (session.result == null) "开始录音" else "重新录制", enabled) {
+    StudioAction(if (session.result == null) "开始录音" else "重新录制", enabled && !requested) {
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             permissionHint = ""
             session.startRecording()
         } else {
-            permissionHint = "请允许微信使用麦克风，授权后再次点击录音"
+            leftWindow = false
+            requested = true
+            permissionHint = "等待麦克风授权"
             runCatching { activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 0x4843) }
-                .onFailure { HLog.e("[Hchat:VoiceStudio] 申请录音权限失败", it) }
+                .onFailure {
+                    requested = false
+                    permissionHint = "申请麦克风权限失败"
+                    HLog.e("[Hchat:VoiceStudio] 申请录音权限失败", it)
+                }
         }
     }
 }
@@ -169,6 +196,7 @@ private fun RecordControls(activity: Activity, session: VoiceStudioSession, enab
 private fun TrimControls(input: File?, session: VoiceStudioSession, enabled: Boolean) {
     var start by remember { mutableStateOf(0L) }
     var end by remember { mutableStateOf(0L) }
+    var adjustments by remember { mutableStateOf(VoiceAdjustments()) }
     if (input == null) {
         StudioHint("请先选择音频")
     } else if (session.result != null) {
@@ -186,13 +214,15 @@ private fun TrimControls(input: File?, session: VoiceStudioSession, enabled: Boo
                 end = to
             }
         )
-        StudioAction("生成片段", enabled && end > start) { session.trim(input, start, end) }
+        VoiceAdjustmentControls(adjustments, enabled) { adjustments = it }
+        StudioAction("生成片段", enabled && end > start) { session.trim(input, start, end, adjustments) }
     }
 }
 
 @Composable
-private fun TextVoiceControls(activity: Activity, session: VoiceStudioSession, enabled: Boolean) {
-    var text by remember { mutableStateOf("") }
+private fun TextVoiceControls(activity: Activity, session: VoiceStudioSession, enabled: Boolean, initialText: String) {
+    var text by remember { mutableStateOf(initialText) }
+    var rate by remember { mutableStateOf(TextVoiceSettings.selectedSpeechRate(activity)) }
     var engine by remember { mutableStateOf(TextVoiceSettings.selectedEngine(activity)) }
     var onlineVoice by remember { mutableStateOf(TextVoiceSettings.selectedVoiceKey(activity)) }
     var ttsVoice by remember {
@@ -254,9 +284,13 @@ private fun TextVoiceControls(activity: Activity, session: VoiceStudioSession, e
             onValueChanged = { onlineVoice = it }
         )
     }
+    Text("语速  $rate×", modifier = Modifier.padding(horizontal = 16.dp), fontSize = 14.sp)
+    Slider(value = rate, onValueChange = { if (enabled) rate = TextVoiceSettings.normalizeSpeechRate(it) },
+        valueRange = TextVoiceSettings.MIN_SPEECH_RATE..TextVoiceSettings.MAX_SPEECH_RATE,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
     StudioAction("生成语音", enabled && text.isNotBlank()) {
         focus.clearFocus()
-        session.synthesize(text.trim(), engine, if (useTts) ttsVoice else onlineVoice)
+        session.synthesize(text.trim(), engine, if (useTts) ttsVoice else onlineVoice, rate)
     }
 }
 

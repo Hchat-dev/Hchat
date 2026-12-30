@@ -667,12 +667,17 @@ object ScriptSendButtonHook {
         return null
     }
 
-    private fun readInputText(chatFooter: Any): String {
+    internal fun readInputText(chatFooter: Any): String {
         findInputView(chatFooter)?.let { input ->
             invokeNoArg(input, "getText")?.let { return it.toString() }
         }
         invokeNoArg(chatFooter, "getText")?.let { return it.toString() }
         return ""
+    }
+
+    internal fun clearMatchingDraft(footer: View, input: Any?, expected: String) {
+        if (input == null || findInputView(footer) !== input || readInputText(footer) != expected) return
+        if (clearTextOnInput(input) && input is View) clearInputStart(input)
     }
 
     private fun clearInputText(chatFooter: Any) {

@@ -8,10 +8,13 @@ import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.items.script.ScriptSendButtonHook
 import h.Hchat.utils.HLog
 import h.Hchat.utils.KavaReflector
+import java.lang.ref.WeakReference
+
+internal class VoiceDraft(val text: String, val clearIfUnchanged: () -> Unit)
 
 internal class VoicePanelTrigger(
     private val context: FeatureContext,
-    private val open: (Activity) -> Boolean
+    private val open: (Activity, VoiceDraft?) -> Boolean
 ) {
     @Volatile private var subscription: ScriptSendButtonHook.Subscription? = null
     private var destroyed = false
@@ -34,24 +37,44 @@ internal class VoicePanelTrigger(
             return false
         }
 
-        fun voiceTalker(view: View): String? {
+        fun voiceFooter(view: View): View? {
             if (!button.type.isInstance(view) || !VoicePanelSettings.enabled(context.hostContext())) return null
             var footer = view.parent as? View ?: return null
             while (!footerClass.isInstance(footer)) footer = footer.parent as? View ?: return null
             if (KavaReflector.readField(button, footer) !== view || KavaReflector.invoke(mode, footer) != 1) return null
-            return (KavaReflector.readField(username, footer) as? String)?.takeIf { it.isNotBlank() }
+            return footer
         }
 
         subscription = ScriptSendButtonHook.registerVoiceButtonHold { view ->
-            val talker = voiceTalker(view) ?: return@registerVoiceButtonHold null
+            val footer = voiceFooter(view) ?: return@registerVoiceButtonHold null
+            val talker = (KavaReflector.readField(username, footer) as? String)
+                ?.takeIf { it.isNotBlank() } ?: return@registerVoiceButtonHold null
+            val owner = WeakReference(footer)
             ScriptSendButtonHook.ButtonHold(VoicePanelSettings.holdMs(context.hostContext()).toLong()) { target ->
                 val activity = WeChatApis.currentActivity()?.currentActivity() ?: return@ButtonHold false
+                val current = owner.get() ?: return@ButtonHold false
                 if (subscription == null || activity.isFinishing || activity.isDestroyed ||
                     target.rootView !== activity.window?.decorView || !target.isClickable ||
-                    voiceTalker(target) != talker || WeChatApis.chatPage()?.currentTalker() != talker
+                    voiceFooter(target) !== current || KavaReflector.readField(username, current) != talker ||
+                    WeChatApis.chatPage()?.currentTalker() != talker
                 ) return@ButtonHold false
                 val haptic = VoicePanelSettings.haptic(context.hostContext())
-                if (!open(activity)) return@ButtonHold false
+                val draft = runCatching {
+                    val input = ScriptSendButtonHook.findInputView(current) ?: return@runCatching null
+                    val text = ScriptSendButtonHook.readInputText(current)
+                    if (text.isBlank()) return@runCatching null
+                    val inputRef = WeakReference(input)
+                    VoiceDraft(text) {
+                        val original = owner.get()
+                        if (original != null && original.isAttachedToWindow && original.isShown &&
+                            KavaReflector.readField(username, original) == talker &&
+                            WeChatApis.chatPage()?.currentTalker() == talker
+                        ) {
+                            ScriptSendButtonHook.clearMatchingDraft(original, inputRef.get(), text)
+                        }
+                    }
+                }.onFailure { HLog.e("[Hchat:VoicePanel] 读取聊天草稿失败", it) }.getOrNull()
+                if (!open(activity, draft)) return@ButtonHold false
                 if (haptic) {
                     runCatching { target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
                         .onFailure { HLog.e("[Hchat:VoicePanel] 长按震动失败", it) }

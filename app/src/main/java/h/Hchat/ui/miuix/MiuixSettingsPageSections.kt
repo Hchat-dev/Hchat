@@ -9460,7 +9460,6 @@ internal fun AudioTransformPreviewEditor(
     clipStartMillis: Long,
     clipEndMillis: Long,
     enabled: Boolean,
-    compactAutoPlay: Boolean = false,
     onRangeChange: (String, Long, Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -9476,7 +9475,6 @@ internal fun AudioTransformPreviewEditor(
     var playing by remember(inputPath) { mutableStateOf(false) }
     var durationMillis by remember(inputPath) { mutableStateOf(0) }
     var positionMillis by remember(inputPath) { mutableStateOf(0) }
-    var autoPlayed by remember(inputPath) { mutableStateOf(false) }
     var playerError by remember(inputPath) { mutableStateOf("") }
 
     LaunchedEffect(inputPath, enabled) {
@@ -9558,12 +9556,6 @@ internal fun AudioTransformPreviewEditor(
                         positionMillis = start.toInt()
                         if (positionMillis != 0) runCatching { preparedPlayer.seekTo(positionMillis) }
                         currentRangeChange(inputPath, start, end)
-                        if (compactAutoPlay && prepared && !autoPlayed) {
-                            autoPlayed = true
-                            runCatching { preparedPlayer.start() }
-                                .onSuccess { playing = true }
-                                .onFailure { playerError = "当前音频无法试听" }
-                        }
                     }
                     media.setOnCompletionListener { completed ->
                         if (player !== completed) return@setOnCompletionListener
@@ -9739,14 +9731,6 @@ internal fun AudioTransformPreviewEditor(
         }
     }
 
-    if (compactAutoPlay) {
-        if (previewError.isNotBlank() || playerError.isNotBlank()) {
-            Text("试听失败", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
-        } else {
-            PlayButton()
-        }
-        return
-    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
             Text(

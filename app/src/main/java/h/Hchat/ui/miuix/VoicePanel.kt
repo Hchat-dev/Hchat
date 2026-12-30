@@ -29,18 +29,22 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.media.WeChatFavoriteItem
+import h.Hchat.hooks.items.selectedmessages.SelectedMessagesSettings
 import h.Hchat.hooks.items.voicepanel.VoiceClip
+import h.Hchat.hooks.items.voicepanel.VoiceDraft
+import h.Hchat.hooks.items.voicepanel.VoiceLibrarySnapshot
 import h.Hchat.hooks.items.voicepanel.VoicePack
 import h.Hchat.hooks.items.voicepanel.VoicePanelLibrary
 import h.Hchat.hooks.items.voicepanel.VoicePanelSettings as Settings
-import h.Hchat.hooks.items.voicepanel.copyVoiceDocument
 import h.Hchat.hooks.items.voicepanel.voiceFileDurationMs
 import h.Hchat.utils.HLog
 import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,162 +53,229 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private data class Studio(val mode: VoiceStudioMode, val input: File? = null)
+private data class Studio(val mode: VoiceStudioMode, val input: File? = null, val name: String = "")
 private data class Manage(val packId: String?, val clipId: String?)
 private data class Save(val file: File, val title: String)
+private data class FavoriteRequest(val item: WeChatFavoriteItem, val submit: Boolean)
 
 @Composable
 internal fun VoicePanel(
     activity: Activity,
     account: String,
     talker: String,
-    source: File?,
+    source: VoicePanelSource?,
     showing: () -> Boolean,
-    close: () -> Unit
+    close: () -> Unit,
+    draft: VoiceDraft?
 ) {
     val prefs = remember { Settings.preferences(activity) }
     val panel = LocalView.current
     val scope = rememberCoroutineScope()
     val library = remember { VoicePanelLibrary(activity, account) }
-    val tabs = remember {
-        val initial = if (prefs.getBoolean(Settings.REMEMBER, true)) prefs.getInt(Settings.TAB, 0) else 0
-        SettingsTabsState(listOf("最近", "语音包", "收藏", "本地"), initial.coerceIn(0, 3))
-    }
-    val temp = remember { File(activity.cacheDir, "voice-panel-" + UUID.randomUUID()) }
-    var recent by remember { mutableStateOf(emptyList<VoiceClip>()) }
-    var packs by remember { mutableStateOf(emptyList<VoicePack>()) }
+    val media = remember { VoicePanelMedia(activity) }
+    val playback = rememberVoicePlayback(activity)
+    val state = remember { VoiceBrowserState(prefs, account, talker) }
+    var originalDraft by remember { mutableStateOf(draft) }
+    var snapshot by remember { mutableStateOf(VoiceLibrarySnapshot(emptyList(), emptyList())) }
     var local by remember { mutableStateOf<VoiceClip?>(null) }
-    var playing by remember { mutableStateOf<VoiceClip?>(null) }
-    var studio by remember { mutableStateOf<Studio?>(null) }
+    var studio by remember {
+        mutableStateOf((source as? VoicePanelSource.Trim)?.let { Studio(VoiceStudioMode.TRIM, it.file) })
+    }
     var manager by remember { mutableStateOf<Manage?>(null) }
-    var save by remember { mutableStateOf(source?.let { Save(it, "聊天语音") }) }
+    var save by remember { mutableStateOf((source as? VoicePanelSource.Save)?.let { Save(it.file, "聊天语音") }) }
+    var batch by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf<FavoriteRequest?>(null) }
     var pending by remember { mutableStateOf("") }
+    var task by remember { mutableStateOf<Job?>(null) }
+    var sending by remember { mutableStateOf(false) }
     val busy = pending.isNotEmpty()
-    fun toast(message: String) = Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+    fun toast(message: String) {
+        if (showing()) Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+    }
     fun ready() = showing() && !activity.isDestroyed && !activity.isFinishing &&
         Settings.enabled(activity) && account == WeChatApis.account()?.selfWxId()
+    fun canSend() = ready() && panel.hasWindowFocus() && talker.isNotBlank() &&
+        WeChatApis.currentActivity()?.currentActivity() === activity && talker == WeChatApis.chatPage()?.currentTalker()
 
-    fun runTask(label: String, action: suspend () -> Unit) {
+    fun runTask(label: String, submit: Boolean = false, action: suspend () -> Unit) {
         if (pending.isNotEmpty()) return
         if (!ready()) return close()
+        if (submit && !canSend()) return toast("请返回原会话后重试")
+        playback.stop()
         pending = label
-        scope.launch {
+        sending = submit
+        retry = null
+        task = scope.launch {
             try {
                 action()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 HLog.e("[Hchat:VoicePanel] $label 失败", error)
-                if (showing()) toast(if (error is IllegalArgumentException || error is IllegalStateException)
+                toast(if (error is IllegalArgumentException || error is IllegalStateException)
                     error.message ?: "操作失败" else "操作失败，请检查音频或文件权限")
             } finally {
                 pending = ""
+                sending = false
+                if (source is VoicePanelSource.Video && studio == null) close()
             }
         }
     }
 
-    fun refresh() = runTask("读取语音包") {
-        val snapshot = withContext(Dispatchers.IO) { library.packs() to library.recent() }
-        packs = snapshot.first
-        recent = snapshot.second
+    suspend fun refresh() {
+        snapshot = withContext(Dispatchers.IO) { library.snapshot() }
     }
 
-    suspend fun send(file: File, name: String) {
-        playing = null
+    fun preview(clip: VoiceClip, trim: Boolean = false) {
+        local?.file?.delete()
+        local = clip
+        if (source == null) state.tabs.selectedIndex = 3
+        studio = Studio(if (trim) VoiceStudioMode.TRIM else VoiceStudioMode.PREVIEW, clip.file, clip.name)
+    }
+
+    fun finishSending(count: Int, historyFailed: Boolean) {
+        toast(if (historyFailed) "已发送 $count 条语音，部分记录保存失败" else "已发送 $count 条语音")
+        state.clearSelection()
+        batch = false
+        if (source != null || prefs.getBoolean(Settings.CLOSE, false)) close() else studio = null
+    }
+
+    // 提交期间即使收到取消，也要先确认微信是否已接受这一条，再决定待发送列表。
+    suspend fun send(file: File, name: String, duration: Int, temporary: Boolean, submitted: () -> Unit): Boolean {
         val job = currentCoroutineContext()
-        val recorded = withContext(Dispatchers.IO) {
-            val duration = voiceFileDurationMs(file)
-            require(duration in 1..Int.MAX_VALUE.toLong()) { "无法读取语音时长" }
-            job.ensureActive()
-            val sent = WeChatApis.media()?.voices()?.sendIf(talker, file.path, duration.toInt()) {
-                job.isActive && ready() && panel.hasWindowFocus() &&
-                    WeChatApis.currentActivity()?.currentActivity() === activity &&
-                    talker.isNotBlank() && talker == WeChatApis.chatPage()?.currentTalker()
+        job.ensureActive()
+        check(canSend()) { "会话已变化，发送已停止" }
+        return withContext(NonCancellable) {
+            val accepted = withContext(Dispatchers.IO) {
+                WeChatApis.media()?.voices()?.sendIf(talker, file.path, duration) { job.isActive && canSend() }
             }
-            check(sent == true) { "语音发送失败，请检查当前会话和音频格式" }
-            // 微信已接受发送，历史写入失败时不可再次提交。
+            if (accepted != true) {
+                job.ensureActive()
+                error("语音发送失败，请检查当前会话和音频格式")
+            }
+            submitted()
+            if (temporary && !prefs.getBoolean(Settings.RECORD_TEMP, true)) return@withContext true
             runCatching {
-                library.recordRecent(file, name)
-                library.recent()
-            }.onFailure { HLog.e("[Hchat:VoicePanel] 保存最近使用失败", it) }.getOrNull()
+                snapshot = withContext(Dispatchers.IO) {
+                    library.recordRecent(file, name)
+                    library.snapshot()
+                }
+            }.onFailure { HLog.e("[Hchat:VoicePanel] 保存最近使用失败", it) }.isSuccess
         }
-        if (recorded != null) recent = recorded
-        toast(if (recorded != null) "语音已发送" else "语音已发送，保存最近使用失败")
-        if (prefs.getBoolean(Settings.CLOSE, false)) close() else studio = null
     }
 
-    fun useClip(clip: VoiceClip, submit: Boolean) {
-        if (submit) runTask("发送语音") { send(clip.file, clip.name) }
-        else playing = clip
+    suspend fun sendOne(file: File, name: String, synthesizedText: String? = null) {
+        val temporary = studio?.mode?.let { it != VoiceStudioMode.PREVIEW } ?: false
+        val duration = checkVoiceFiles(listOf(file)).single()
+        val recorded = send(file, name, duration, temporary || file == local?.file) {
+            val captured = originalDraft
+            if (captured != null && synthesizedText == captured.text.trim() && canSend() &&
+                prefs.getBoolean(Settings.CLEAR_DRAFT, false)
+            ) {
+                runCatching { captured.clearIfUnchanged() }
+                    .onFailure { HLog.e("[Hchat:VoicePanel] 清理草稿失败", it) }
+                originalDraft = null
+            }
+        }
+        finishSending(1, !recorded)
+    }
+
+    fun sendBatch(interval: Long) {
+        val queue = state.selected
+        if (queue.isEmpty()) return
+        runTask("检查所选语音", submit = true) {
+            val durations = checkVoiceFiles(queue.map { it.file })
+            var historyFailed = false
+            for ((index, clip) in queue.withIndex()) {
+                pending = "发送语音 " + (index + 1) + "/" + queue.size
+                if (index > 0) delay(interval)
+                val recorded = send(clip.file, clip.name, durations[index], false) {
+                    state.selected = state.selected.drop(1)
+                }
+                if (!recorded) historyFailed = true
+            }
+            finishSending(queue.size, historyFailed)
+        }
     }
 
     fun useFavorite(item: WeChatFavoriteItem, submit: Boolean) {
-        playing = null
-        runTask("读取收藏语音") {
-            val clip = withContext(Dispatchers.IO) {
-                val file = WeChatApis.media()?.favorites()?.voiceFile(item.localId)
-                    ?: error("收藏语音尚未下载，请稍后重试")
-                VoiceClip(item.localId.toString(), item.displayTitle(), file, voiceFileDurationMs(file))
+        runTask("读取收藏语音", submit) {
+            val clip = try {
+                withContext(Dispatchers.IO) {
+                    val file = WeChatApis.media()?.favorites()?.voiceFile(item.localId) { seconds ->
+                        withContext(Dispatchers.Main) { pending = "等待微信下载收藏语音（$seconds 秒）" }
+                    } ?: error("收藏语音尚未下载")
+                    VoiceClip(item.localId.toString(), item.displayTitle(), file, voiceFileDurationMs(file))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                retry = FavoriteRequest(item, submit)
+                throw error
             }
-            if (submit) send(clip.file, clip.name)
-            else if (ready() && panel.hasWindowFocus()) playing = clip
+            if (submit) {
+                pending = "发送收藏语音"
+                sendOne(clip.file, clip.name)
+            } else if (ready() && panel.hasWindowFocus()) playback.toggle(clip)
         }
     }
 
-    fun importAudio(trim: Boolean) {
-        playing = null
-        runTask("读取本地音频") {
-            val uri = pickVoiceDocuments(activity, "*/*").firstOrNull() ?: return@runTask
-            var staged: File? = null
-            try {
-                val clip = withContext(Dispatchers.IO) {
-                    val name = queryDisplayName(activity, uri) ?: "本地语音"
-                    val file = copyVoiceDocument(activity, uri, temp, name)
-                    staged = file
-                    val duration = voiceFileDurationMs(file)
-                    require(duration > 0) { "请选择可播放的音频文件" }
-                    VoiceClip(file.name, name, file, duration)
-                }
-                local?.file?.delete()
-                local = clip
-                staged = null
-                tabs.selectedIndex = 3
-                if (trim) studio = Studio(VoiceStudioMode.TRIM, clip.file)
-            } finally {
-                staged?.delete()
-                temp.delete()
-            }
+    fun importDocument(video: Boolean = false, trim: Boolean = false) {
+        runTask(if (video) "提取视频音轨" else "读取本地音频") {
+            val uri = pickVoiceDocuments(activity, if (video) "video/*" else "*/*").firstOrNull() ?: return@runTask
+            preview(media.importDocument(uri, video), trim)
         }
     }
 
     fun tool(selected: VoiceTool) {
-        val current = playing
-        playing = null
+        val current = playback.active
+        playback.stop()
         when (selected) {
             VoiceTool.RECORD -> studio = Studio(VoiceStudioMode.RECORD)
             VoiceTool.TTS -> studio = Studio(VoiceStudioMode.TTS)
-            VoiceTool.IMPORT -> importAudio(false)
-            VoiceTool.TRIM -> if (current != null) studio = Studio(VoiceStudioMode.TRIM, current.file) else importAudio(true)
+            VoiceTool.IMPORT -> importDocument()
+            VoiceTool.TRIM -> if (current == null) importDocument(trim = true)
+                else studio = Studio(VoiceStudioMode.TRIM, current.file, current.name)
         }
     }
 
     DisposableEffect(Unit) {
+        val events = WeChatApis.lifecycle()?.subscribe { event ->
+            if (event.activity === activity && event.isPause && sending) task?.cancel()
+        }
         onDispose {
-            local?.file?.delete()
-            temp.delete()
+            events?.unsubscribe()
+            val current = task
+            if (current == null) media.close() else {
+                current.invokeOnCompletion { media.close() }
+                current.cancel()
+            }
         }
     }
-    LaunchedEffect(Unit) { refresh() }
-    LaunchedEffect(tabs.selectedIndex) {
-        playing = null
+    LaunchedEffect(Unit) {
+        runTask(if (source is VoicePanelSource.Video) "提取视频音轨" else "读取语音包") {
+            refresh()
+            if (source is VoicePanelSource.Video) preview(media.extract(source.file, "聊天视频音轨"))
+        }
+    }
+    LaunchedEffect(state.tabs.selectedIndex) {
+        playback.stop()
         if (source == null && prefs.getBoolean(Settings.REMEMBER, true)) {
-            prefs.edit().putInt(Settings.TAB, tabs.selectedIndex).apply()
+            prefs.edit().putInt(Settings.TAB, state.tabs.selectedIndex).apply()
         }
     }
+    LaunchedEffect(state.selecting) { if (state.selecting) playback.stop() }
     fun back() {
         when {
-            save != null && source == null -> save = null
-            studio != null && !busy -> studio = null
+            pending.isNotEmpty() -> task?.cancel()
+            retry != null -> retry = null
+            save != null && source?.saveOnly != true -> save = null
+            studio?.mode == VoiceStudioMode.TRIM && studio?.input == local?.file && local != null ->
+                studio = Studio(VoiceStudioMode.PREVIEW, local?.file, local?.name.orEmpty())
+            source != null -> close()
+            studio != null -> studio = null
+            batch -> batch = false
+            state.selecting -> state.clearSelection()
             else -> close()
         }
     }
@@ -214,51 +285,85 @@ internal fun VoicePanel(
         val editor = studio
         val manage = manager
         val saving = save
+        val failed = retry
         when {
             manage != null -> VoicePackManager(activity, library, manage.packId, manage.clipId) {
                 manager = null
-                refresh()
+                runTask("刷新语音包") { refresh() }
             }
             editor != null -> VoiceStudioPage(activity, editor.mode, editor.input, busy || saving != null,
-                onSend = { file, name -> runTask("发送语音") { send(file, name) } },
-                onSave = { file, name -> save = Save(file, name) }, onBack = ::back)
-            saving == null -> VoiceBrowser(activity, tabs, recent, packs, local, playing,
-                onPlay = ::useClip, onFavorite = ::useFavorite, onTool = ::tool,
+                initialText = originalDraft?.text.orEmpty(), inputName = editor.name,
+                onSend = { result -> runTask("发送语音", submit = true) {
+                    sendOne(result.file, result.title, result.synthesizedText)
+                } },
+                onSave = { file, name -> save = Save(file, name) },
+                onExport = { file, name -> runTask("保存到本地") {
+                    if (media.export(activity, file, name)) toast("已保存到本地")
+                } },
+                onTrim = { studio = editor.copy(mode = VoiceStudioMode.TRIM) }, onBack = ::back)
+            batch -> VoiceBatch(state, remember { SelectedMessagesSettings.sendIntervalSeconds(activity) },
+                ::back, ::sendBatch) { gap ->
+                runTask("合并语音") {
+                    val merged = media.merge(state.selected, gap)
+                    batch = false
+                    state.clearSelection()
+                    preview(merged)
+                }
+            }
+            saving == null && source == null -> VoiceBrowser(state, snapshot, local, originalDraft?.text, playback,
+                onSend = { clip -> runTask("发送语音", submit = true) { sendOne(clip.file, clip.name) } },
+                onFavorite = ::useFavorite, onTool = ::tool,
                 onManage = { pack, clip ->
-                    playing = null
+                    playback.stop()
+                    state.clearSelection()
                     manager = Manage(pack, clip)
                 },
                 onSave = { clip ->
-                    playing = null
+                    playback.stop()
                     save = Save(clip.file, clip.name)
                 },
-                onStop = { playing = null })
+                onRemove = { clip -> runTask("移除最近记录") {
+                    withContext(Dispatchers.IO) { library.removeRecent(clip.id) }
+                    refresh()
+                } },
+                onImportVideo = { importDocument(video = true) }, onBatch = { batch = true })
         }
         if (saving != null) {
-            SaveVoice(packs, saving.title, ::back) { pack, name ->
+            SaveVoice(snapshot.packs, saving.title, prefs.getString(state.saveTargetKey, null), ::back) { pack, name ->
                 runTask("保存语音") {
-                    packs = withContext(Dispatchers.IO) {
-                        library.add(pack.id, saving.file, name)
-                        library.packs()
+                    withContext(NonCancellable) {
+                        withContext(Dispatchers.IO) { library.add(pack.id, saving.file, name) }
+                        prefs.edit().putString(state.saveTargetKey, pack.id).apply()
+                        toast("已添加到" + pack.name)
+                        if (source?.saveOnly == true) close() else {
+                            save = null
+                            refresh()
+                        }
                     }
-                    toast("已添加到" + pack.name)
-                    if (source != null) close() else save = null
                 }
             }
         }
-        if (busy) {
-            Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background.copy(alpha = 0.82f))
+        if (busy || failed != null) {
+            Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background.copy(alpha = 0.92f))
                 .pointerInput(Unit) { detectTapGestures {} }, contentAlignment = Alignment.Center) {
-                Text("$pending…", color = MiuixTheme.colorScheme.onSurface)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(if (busy) "$pending…" else "收藏语音读取失败", color = MiuixTheme.colorScheme.onSurface)
+                    Row {
+                        PanelAction("取消", ::back)
+                        if (!busy && failed != null) PanelAction(if (failed.submit) "重试发送" else "重试试听") {
+                            useFavorite(failed.item, failed.submit)
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SaveVoice(packs: List<VoicePack>, title: String, onBack: () -> Unit, save: (VoicePack, String) -> Unit) {
+private fun SaveVoice(packs: List<VoicePack>, title: String, lastPack: String?, onBack: () -> Unit, save: (VoicePack, String) -> Unit) {
     var name by remember { mutableStateOf(title.take(80)) }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf(lastPack) }
     val target = packs.find { it.id == selected } ?: packs.firstOrNull()
     Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)
         .pointerInput(Unit) { detectTapGestures {} }) {

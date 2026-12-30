@@ -2,9 +2,12 @@ package h.Hchat.ui.miuix
 
 import android.app.Activity
 import android.graphics.BitmapFactory
+import android.provider.DocumentsContract
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +55,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,6 +65,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 
 private enum class PackPage(val depth: Int) { LIST(0), CREATE(1), CONTENT(1), PACK(2), CLIP(2) }
+
+private enum class BatchAction { DELETE, MOVE }
 
 @Composable
 internal fun VoicePackManager(
@@ -84,21 +91,41 @@ internal fun VoicePackManager(
     }) }
     var task by remember(library) { mutableStateOf<Job?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var batchAction by remember { mutableStateOf<BatchAction?>(null) }
+    var batchMoveTarget by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
+    var selection by remember(library, packId) { mutableStateOf<Set<String>?>(null) }
+    val selected = selection.orEmpty()
+    val selecting = selection != null
 
     fun navigate(target: PackPage) {
         confirmDelete = false
+        batchAction = null
         message = ""
         page = target
+        selection = null
     }
 
     fun back() {
         when {
             task != null -> task?.cancel()
+            batchAction != null -> batchAction = null
+            selecting -> navigate(PackPage.CONTENT)
             confirmDelete -> confirmDelete = false
             page == PackPage.LIST -> onBack()
             page == PackPage.CONTENT || page == PackPage.CREATE -> navigate(PackPage.LIST)
             else -> navigate(PackPage.CONTENT)
+        }
+    }
+
+    suspend fun refresh() {
+        packs = withContext(Dispatchers.IO) { library.snapshot().packs }
+        val current = packs.find { it.id == packId }
+        if (current == null) navigate(PackPage.LIST)
+        else if (page == PackPage.CLIP && current.clips.none { it.id == clipId }) navigate(PackPage.CONTENT)
+        else if (selecting) {
+            selection = selected.intersect(current.clips.map { it.id }.toSet())
+            batchAction = null
         }
     }
 
@@ -109,6 +136,10 @@ internal fun VoicePackManager(
             try {
                 block()
             } catch (cancelled: CancellationException) {
+                // 取消可能发生在索引已经提交、切回主线程之前。
+                if (scope.isActive) withContext(NonCancellable) {
+                    runCatching { refresh() }.onFailure { HLog.e("[Hchat:VoicePanel] 刷新语音包失败", it) }
+                }
                 throw cancelled
             } catch (error: Exception) {
                 HLog.e("[Hchat:VoicePanel] 管理语音包失败", error)
@@ -121,17 +152,28 @@ internal fun VoicePackManager(
         job.start()
     }
 
-    suspend fun refresh() {
-        packs = withContext(Dispatchers.IO) { library.packs() }
-        val selected = packs.find { it.id == packId }
-        if (selected == null) navigate(PackPage.LIST)
-        else if (page == PackPage.CLIP && selected.clips.none { it.id == clipId }) navigate(PackPage.CONTENT)
-    }
-
     fun update(target: PackPage, edit: () -> Unit) = runTask {
         withContext(Dispatchers.IO) { edit() }
         refresh()
         navigate(target)
+    }
+
+    fun export(pack: VoicePack, ids: Set<String>? = null) = runTask {
+        val suffix = if (ids == null) ".zip" else "-选中语音.zip"
+        val name = pack.name.replace('/', '_') + suffix
+        val uri = pickVoiceDocuments(activity, "application/zip", createName = name).firstOrNull() ?: return@runTask
+        withContext(Dispatchers.IO) {
+            try {
+                library.exportPack(pack.id, uri, ids) { ensureActive() }
+            } catch (error: Throwable) {
+                // 此 URI 由本次 ACTION_CREATE_DOCUMENT 创建，只回收本次写入失败的文件。
+                runCatching { DocumentsContract.deleteDocument(activity.contentResolver, uri) }
+                    .onFailure { HLog.e("[Hchat:VoicePanel] 清理未完成的语音包导出失败", it) }
+                throw error
+            }
+        }
+        selection = null
+        Toast.makeText(activity, if (ids == null) "语音包已导出" else "已导出选中语音", Toast.LENGTH_SHORT).show()
     }
 
     RegisterSettingsBackHandler(::back)
@@ -146,7 +188,7 @@ internal fun VoicePackManager(
             )
             val title = when (page) {
                 PackPage.LIST -> "我的语音包"
-                PackPage.CONTENT -> pack?.name.orEmpty()
+                PackPage.CONTENT -> if (selecting) "已选 ${selected.size} 条" else pack?.name.orEmpty()
                 PackPage.CREATE -> "新建语音包"
                 PackPage.PACK -> "编辑语音包"
                 PackPage.CLIP -> "编辑语音"
@@ -167,7 +209,16 @@ internal fun VoicePackManager(
                         navigate(PackPage.CONTENT)
                     }
                 }
+            } else if (page == PackPage.CONTENT && pack != null && selecting) {
+                if (batchAction == null) {
+                    val all = selected.size == pack.clips.size
+                    PackAction(if (all) "取消全选" else "全选") {
+                        selection = if (all) emptySet() else pack.clips.map { it.id }.toSet()
+                    }
+                    PackAction("取消") { back() }
+                }
             } else if (page == PackPage.CONTENT && pack != null) {
+                if (pack.clips.isNotEmpty()) PackAction("多选") { selection = emptySet() }
                 PackAction("编辑") { navigate(PackPage.PACK) }
                 PackAction("导入音频") {
                     runTask {
@@ -204,11 +255,62 @@ internal fun VoicePackManager(
                     }, onSort = { order -> update(PackPage.LIST) { library.reorder(null, order) } })
                 }
                 PackPage.CONTENT -> if (pack != null) {
-                    val rows = pack.clips.map { PackRow(it.id, it.name, formatAudioTransformTime(it.durationMs), it.pinned) }
-                    SortablePackList(rows, enabled, clipState, onClick = {
-                        clipId = it
-                        navigate(PackPage.CLIP)
-                    }, onSort = { order -> update(PackPage.CONTENT) { library.reorder(pack.id, order) } })
+                    val rows = pack.clips.map {
+                        PackRow(it.id, it.name, formatAudioTransformTime(it.durationMs), it.pinned,
+                            selected = it.id in selected)
+                    }
+                    Column(Modifier.fillMaxSize()) {
+                        if (selecting) {
+                            val canAct = enabled && selected.isNotEmpty()
+                            if (batchAction == BatchAction.MOVE) {
+                                val options = packs.filter { it.id != pack.id }.map { PopupChoice(it.name, it.id) }
+                                PopupChoiceRow("移动到语音包", "确认后移动已选语音", options,
+                                    batchMoveTarget, { batchMoveTarget = it }, enabled)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically) {
+                                when (batchAction) {
+                                    BatchAction.DELETE -> {
+                                        PackAction("确认删除", canAct, delete = true) {
+                                            update(PackPage.CONTENT) { library.removeClips(pack.id, selected) }
+                                        }
+                                        PackAction("取消", enabled) { back() }
+                                    }
+                                    BatchAction.MOVE -> {
+                                        PackAction("确认移动", canAct && batchMoveTarget.isNotBlank()) {
+                                            val target = batchMoveTarget
+                                            update(PackPage.CONTENT) { library.moveClips(pack.id, selected, target) }
+                                        }
+                                        PackAction("取消", enabled) { back() }
+                                    }
+                                    null -> {
+                                        PackAction("导出", canAct) { export(pack, selected) }
+                                        PackAction("移动", canAct) {
+                                            val target = packs.firstOrNull { it.id != pack.id }
+                                            if (target == null) message = "请先创建另一个语音包"
+                                            else {
+                                                batchMoveTarget = target.id
+                                                batchAction = BatchAction.MOVE
+                                            }
+                                        }
+                                        PackAction("删除", canAct, delete = true) { batchAction = BatchAction.DELETE }
+                                    }
+                                }
+                            }
+                        }
+                        SortablePackList(rows, enabled && batchAction == null, clipState,
+                            onClick = {
+                                if (selecting) selection = if (it in selected) selected - it else selected + it
+                                else {
+                                    clipId = it
+                                    navigate(PackPage.CLIP)
+                                }
+                            },
+                            onSort = { order -> update(PackPage.CONTENT) { library.reorder(pack.id, order) } },
+                            onLongClick = { selection = selected + it },
+                            sortable = !selecting,
+                            modifier = Modifier.weight(1f))
+                    }
                 }
                 PackPage.CREATE, PackPage.PACK, PackPage.CLIP -> {
                     val editingClip = clip.takeIf { route == PackPage.CLIP }
@@ -269,17 +371,7 @@ internal fun VoicePackManager(
                                         }
                                     }
                                 }
-                                PackAction("导出语音包 ZIP", enabled) {
-                                    runTask {
-                                        val filename = editingPack.name.replace('/', '_') + ".zip"
-                                        val uri = pickVoiceDocuments(activity, "application/zip", createName = filename)
-                                            .firstOrNull() ?: return@runTask
-                                        withContext(Dispatchers.IO) {
-                                            library.exportPack(editingPack.id, uri) { ensureActive() }
-                                        }
-                                        Toast.makeText(activity, "语音包已导出", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+                                PackAction("导出语音包 ZIP", enabled) { export(editingPack) }
                             }
                         }
                         if (editingClip != null || packs.size > 1) {
@@ -331,7 +423,8 @@ private fun PackAction(title: String, enabled: Boolean = true, delete: Boolean =
 @Composable
 internal fun VoicePackCover(file: File) {
     val bitmap by produceState<ImageBitmap?>(null, file) {
-        value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }
+        value = null
+        value = withContext(Dispatchers.IO) { VoicePackCoverCache.load(file) }
     }
     bitmap?.let {
         Image(it, null, contentScale = ContentScale.Crop,
@@ -339,7 +432,33 @@ internal fun VoicePackCover(file: File) {
     }
 }
 
-private data class PackRow(val id: String, val title: String, val summary: String, val pinned: Boolean = false, val cover: File? = null)
+private object VoicePackCoverCache {
+    private val cache = object : LruCache<String, ImageBitmap>(32) {}
+
+    @Synchronized
+    fun load(file: File): ImageBitmap? {
+        val key = "${file.path}:${file.lastModified()}:${file.length()}"
+        cache.get(key)?.let { return it }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = generateSequence(1) { it * 2 }.takeWhile {
+            maxOf(bounds.outWidth / it, bounds.outHeight / it) > 72
+        }.lastOrNull() ?: 1
+        val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return null
+        return bitmap.asImageBitmap().also { cache.put(key, it) }
+    }
+}
+
+private data class PackRow(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val pinned: Boolean = false,
+    val cover: File? = null,
+    val selected: Boolean = false
+)
 
 @Composable
 private fun SortablePackList(
@@ -347,26 +466,31 @@ private fun SortablePackList(
     enabled: Boolean,
     state: LazyListState,
     onClick: (String) -> Unit,
-    onSort: (List<String>) -> Unit
+    onSort: (List<String>) -> Unit,
+    onLongClick: ((String) -> Unit)? = null,
+    sortable: Boolean = true,
+    modifier: Modifier = Modifier.fillMaxSize()
 ) {
     var order by remember(rows) { mutableStateOf(rows) }
     LaunchedEffect(enabled) { if (enabled) order = rows }
     val save by rememberUpdatedState(onSort)
-    LazyColumn(Modifier.fillMaxSize(), state = state) {
+    LazyColumn(modifier, state = state) {
         if (rows.isEmpty()) {
             item { Text("点右上角导入音频，可一次选择多条", color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 fontSize = 13.sp, modifier = Modifier.padding(12.dp)) }
         }
         items(order, key = { it.id }) { row ->
-            Row(Modifier.fillMaxWidth().height(52.dp).clickable(enabled) { onClick(row.id) }.padding(start = 10.dp),
+            Row(Modifier.fillMaxWidth().height(52.dp).combinedClickable(enabled = enabled,
+                onClick = { onClick(row.id) }, onLongClick = onLongClick?.let { action -> { action(row.id) } }).padding(start = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.cover?.let { VoicePackCover(it) }
                 if (row.pinned) Image(NavIcons.Pin, "已置顶", Modifier.size(16.dp),
                     colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.primary))
+                if (row.selected) Text("✓", color = MiuixTheme.colorScheme.primary)
                 Text(row.title, Modifier.weight(1f), color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(row.summary, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 13.sp)
-                Image(NavIcons.Drag, "长按拖动排序", colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurfaceVariantSummary),
+                if (sortable) Image(NavIcons.Drag, "长按拖动排序", colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurfaceVariantSummary),
                     modifier = Modifier.size(42.dp).pointerInput(row.id, enabled, rows) {
                         if (!enabled) return@pointerInput
                         val step = 52.dp.toPx()

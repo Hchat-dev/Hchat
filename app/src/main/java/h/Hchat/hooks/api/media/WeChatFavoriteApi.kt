@@ -263,12 +263,13 @@ class WeChatFavoriteApi(
     }
 
     // 调用方在 IO 协程等待下载，面板关闭后取消等待，不触发发送。
-    internal suspend fun voiceFile(localId: Long): File? {
+    internal suspend fun voiceFile(localId: Long, onWait: suspend (Long) -> Unit = {}): File? {
         val favorite = loadFavoriteNative(localId) ?: return null
         if (favoriteType(favorite) != 3) return null
         resolveFavoriteVoice(favorite)?.let { return File(it.path) }
         if (!requestVoiceDownload(favorite)) return null
         repeat(FAVORITE_VOICE_DOWNLOAD_POLLS) {
+            if (it % 2 == 0) onWait(it * FAVORITE_VOICE_DOWNLOAD_POLL_MS / 1000L)
             delay(FAVORITE_VOICE_DOWNLOAD_POLL_MS)
             resolveFavoriteVoice(favorite)?.let { return File(it.path) }
         }
