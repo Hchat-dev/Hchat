@@ -10,6 +10,9 @@ import android.widget.Toast
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
+import h.Hchat.hooks.core.ConversationMenuExtension
+import h.Hchat.hooks.core.ConversationMenuExtensionRegistry
+import h.Hchat.hooks.core.ConversationMenuExtensionTarget
 import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookCallback
@@ -38,6 +41,7 @@ internal class ConversationPriorityRuntime(
     private val main = Handler(Looper.getMainLooper())
     private val hookedMethods = Collections.newSetFromMap(Collections.synchronizedMap(HashMap<Method, Boolean>()))
     private val bindings = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuTarget>())
+    private var menuExtension: ConversationMenuExtension? = null
 
     private data class MenuTarget(val activity: WeakReference<Activity>, val talker: String)
 
@@ -48,6 +52,7 @@ internal class ConversationPriorityRuntime(
         ConversationPriorityStore.load(context.hostContext())
         val comparatorInstalled = installComparator() || installConversationItemComparator()
         val menuInstalled = installMenu()
+        ensureMenuExtension()
         // 低版本优先走现有 compareTo 比较器；8.0.81 首页会话条目走 zt5.a0，需额外安装条目比较器。
         // 两者都不可用时才回退主列表 SQL 优先级排序 + MvvmList 重排。
         val sqlPathInstalled = if (!comparatorInstalled) installSqlPriorityPath() else false
@@ -65,6 +70,8 @@ internal class ConversationPriorityRuntime(
     }
 
     fun destroy() {
+        menuExtension?.let(ConversationMenuExtensionRegistry::unregister)
+        menuExtension = null
         bindings.clear()
         hookedMethods.clear()
         installed = false
@@ -302,6 +309,28 @@ internal class ConversationPriorityRuntime(
             }
         })
     }.onFailure { logger("会话优先级菜单 Hook 安装失败", it) }.getOrDefault(false)
+
+    private fun ensureMenuExtension() {
+        if (menuExtension != null) return
+        val extension = object : ConversationMenuExtension {
+            override val itemId: Int = MENU_ITEM_ID
+            override val order: Int = 90
+
+            override fun isVisible(target: ConversationMenuExtensionTarget): Boolean =
+                ConversationPriorityStore.enabled(context.hostContext()) &&
+                    target.talker.isNotBlank() &&
+                    !target.activity.isFinishing && !target.activity.isDestroyed
+
+            override fun title(target: ConversationMenuExtensionTarget): String = "设置优先级"
+
+            override fun onClick(target: ConversationMenuExtensionTarget) {
+                if (!ConversationPriorityStore.enabled(context.hostContext())) return
+                main.post { showEditor(target.activity, target.talker) }
+            }
+        }
+        ConversationMenuExtensionRegistry.register(extension)
+        menuExtension = extension
+    }
 
     private fun addMenuItem(param: HookParam) {
         if (!ConversationPriorityStore.enabled(context.hostContext())) return

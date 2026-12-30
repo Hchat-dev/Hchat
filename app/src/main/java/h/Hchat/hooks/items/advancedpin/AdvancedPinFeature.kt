@@ -11,6 +11,9 @@ import h.Hchat.hooks.core.MethodHook
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
+import h.Hchat.hooks.core.ConversationMenuExtension
+import h.Hchat.hooks.core.ConversationMenuExtensionRegistry
+import h.Hchat.hooks.core.ConversationMenuExtensionTarget
 import h.Hchat.hooks.items.conversationgroup.ConversationGroupHomeProjection
 import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.FeatureContext
@@ -69,6 +72,7 @@ private class AdvancedPinRuntime(
     private val main = Handler(Looper.getMainLooper())
     private val hookedMethods = ConcurrentHashMap.newKeySet<Method>()
     private val bindings = Collections.synchronizedMap(WeakHashMap<MenuItem, PinTarget>())
+    private var menuExtension: ConversationMenuExtension? = null
 
     @Synchronized
     fun install(): Boolean {
@@ -78,12 +82,37 @@ private class AdvancedPinRuntime(
                 addMenuItem(param)
             }
         })
+        ensureMenuExtension()
         if (!installed) logger("高级置顶会话菜单 Hook 安装失败", null)
         return installed
     }
 
     fun destroy() {
+        menuExtension?.let(ConversationMenuExtensionRegistry::unregister)
+        menuExtension = null
         bindings.clear()
+    }
+
+    private fun ensureMenuExtension() {
+        if (menuExtension != null) return
+        val extension = object : ConversationMenuExtension {
+            override val itemId: Int = MENU_ITEM_ID
+            override val order: Int = 80
+
+            override fun isVisible(target: ConversationMenuExtensionTarget): Boolean =
+                enabled() && target.talker.isNotBlank() &&
+                    !target.activity.isFinishing && !target.activity.isDestroyed
+
+            override fun title(target: ConversationMenuExtensionTarget): String =
+                if (isAdvancedPinned(target.talker)) "取消高级置顶" else "高级置顶"
+
+            override fun onClick(target: ConversationMenuExtensionTarget) {
+                if (!enabled()) return
+                main.post { toggle(PinTarget(target.activity, target.talker)) }
+            }
+        }
+        ConversationMenuExtensionRegistry.register(extension)
+        menuExtension = extension
     }
 
     private fun addMenuItem(param: MethodHook.MethodHookParam) {
@@ -153,7 +182,7 @@ private class AdvancedPinRuntime(
     }
 
     private fun isAdvancedPinned(talker: String): Boolean {
-        return readFlag(talker) == ADVANCED_PIN_FLAG
+        return readFlag(talker) == AdvancedPinSettings.ADVANCED_PIN_FLAG
     }
 
     private fun readFlag(talker: String): Long? {
@@ -181,14 +210,14 @@ private class AdvancedPinRuntime(
         }
         val values = ContentValues()
         val originalKey = AdvancedPinSettings.KEY_ORIGINAL_FLAG_PREFIX + target.talker
-        val pinned = current == ADVANCED_PIN_FLAG
+        val pinned = current == AdvancedPinSettings.ADVANCED_PIN_FLAG
         if (pinned) {
             val restore = if (prefs.contains(originalKey)) prefs.getLong(originalKey, 0L) else 0L
             values.put("flag", restore)
             prefs.edit().remove(originalKey).apply()
         } else {
             prefs.edit().putLong(originalKey, current).apply()
-            values.put("flag", ADVANCED_PIN_FLAG)
+            values.put("flag", AdvancedPinSettings.ADVANCED_PIN_FLAG)
         }
         val rows = runCatching {
             database.update("rconversation", values, "username=?", arrayOf(target.talker))
@@ -246,6 +275,5 @@ private class AdvancedPinRuntime(
 
     private companion object {
         const val MENU_ITEM_ID = 0x4841504E
-        const val ADVANCED_PIN_FLAG = 0x4163470DCF6C91F6L
     }
 }

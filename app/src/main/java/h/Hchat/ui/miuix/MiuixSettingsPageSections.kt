@@ -5156,12 +5156,13 @@ internal fun loadConversationGroupOptions(
             .filter { it.isNotBlank() }
             .toSet()
     }.getOrDefault(emptySet())
-    val officialIds = runCatching {
+    val officialContacts = runCatching {
         contactApi?.getPickerOfficialAccounts().orEmpty()
-            .map { it.wxId.trim() }
-            .filter { it.isNotBlank() }
-            .toSet()
-    }.getOrDefault(emptySet())
+    }.getOrDefault(emptyList())
+    val officialIds = officialContacts
+        .map { it.wxId.trim() }
+        .filter { it.isNotBlank() }
+        .toSet()
     val labelsByUser = linkedMapOf<String, MutableList<String>>()
     runCatching { contactApi?.getContactLabelList().orEmpty() }
         .getOrDefault(emptyList())
@@ -5233,6 +5234,25 @@ internal fun loadConversationGroupOptions(
                 contact?.customWxId,
                 talker
             ).filter { it.isNotBlank() }.distinct()
+        )
+    }
+    // 微信会把订阅号/服务号折叠进 officialaccounts 等容器，最近会话查询不一定能
+    // 找到每个 gh_ 明细行；这里直接补全选择器返回的公众号记录，避免「公众号」筛选为空。
+    officialContacts.forEach { contact ->
+        val talker = contact.wxId.trim()
+        if (talker.isBlank() ||
+            ConversationGroupRuntime.isVirtualTalker(talker) ||
+            talker in CONVERSATION_GROUP_EXCLUDED_TALKERS ||
+            result.containsKey(talker)
+        ) return@forEach
+        val option = contact.toOption(
+            group = false,
+            labels = labelsByUser[talker].orEmpty(),
+            official = true
+        ) ?: return@forEach
+        result[talker] = option.copy(
+            extraSummary = ownerLabels[talker].orEmpty(),
+            searchAliases = (option.searchAliases + talker).filter { it.isNotBlank() }.distinct()
         )
     }
     return ConversationGroupPickerData(

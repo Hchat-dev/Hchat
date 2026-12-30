@@ -29,6 +29,7 @@ import h.Hchat.hooks.core.ConversationMenuExtensionRegistry
 import h.Hchat.hooks.core.ConversationMenuExtensionTarget
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
+import h.Hchat.hooks.items.advancedpin.AdvancedPinSettings
 import h.Hchat.hooks.items.quickcontactedit.ConversationMenuLocator
 import h.Hchat.hooks.items.secretfriend.SecretFriendState
 import h.Hchat.preferences.HchatStorage
@@ -96,6 +97,7 @@ object ConversationGroupRuntime {
     private const val PARENT_PREFIX = "hchat_conv_group:"
     private const val KEY_ORIGINAL_PARENT_REFS = "original_parent_refs"
     private const val MENU_ITEM_ID = 0x48434752
+    private const val HOME_MENU_EXTENSION_ID_PREFIX = 0x48490000
     private const val MENU_TITLE = "聊天分组"
     private const val PAGE_MENU_ITEM_ID = 0x4843474D
     private const val PAGE_MENU_TITLE = "菜单"
@@ -113,6 +115,9 @@ object ConversationGroupRuntime {
     private val hookedMethods = ConcurrentHashMap.newKeySet<Method>()
     private val menuBindings = Collections.synchronizedMap(
         WeakHashMap<MenuItem, ConversationMenuTarget>()
+    )
+    private val homeMenuExtensionBindings = Collections.synchronizedMap(
+        WeakHashMap<MenuItem, Pair<Int, ConversationMenuExtensionTarget>>()
     )
     private val nativeGroupMenuBindings = Collections.synchronizedMap(
         WeakHashMap<MenuItem, NativeGroupMenuTarget>()
@@ -421,6 +426,7 @@ object ConversationGroupRuntime {
         nativeGroupRefreshMethod = null
         hookedMethods.clear()
         synchronized(menuBindings) { menuBindings.clear() }
+        synchronized(homeMenuExtensionBindings) { homeMenuExtensionBindings.clear() }
         synchronized(nativeGroupMenuBindings) { nativeGroupMenuBindings.clear() }
         synchronized(nativeGroupAdapterParents) { nativeGroupAdapterParents.clear() }
         nativeGroupQueryParent.remove()
@@ -636,6 +642,17 @@ object ConversationGroupRuntime {
         val item = menu.add(groupId, MENU_ITEM_ID, 0, MENU_TITLE)
         moveMenuItemToFront(menu, item)
         menuBindings[item] = ConversationMenuTarget(activity, talker)
+        if (isVirtualTalker(talker)) {
+            val extensionTarget = ConversationMenuExtensionTarget(activity, talker)
+            ConversationMenuExtensionRegistry.visibleItems(extensionTarget)
+                .forEach { extension ->
+                    val menuItemId = HOME_MENU_EXTENSION_ID_PREFIX or (extension.itemId and 0xFFFF)
+                    menu.removeItem(menuItemId)
+                    val extensionItem = menu.add(0, menuItemId, menu.size(), extension.title)
+                    homeMenuExtensionBindings[extensionItem] =
+                        extension.itemId to extensionTarget
+                }
+        }
     }
 
     private fun installConversationMenuClickHook(listener: Any?): Boolean {
@@ -659,6 +676,17 @@ object ConversationGroupRuntime {
         return hook(method, object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val item = param.args?.getOrNull(0) as? MenuItem ?: return
+                val extensionBinding = homeMenuExtensionBindings.remove(item)
+                if (extensionBinding != null) {
+                    param.result = null
+                    main.post {
+                        ConversationMenuExtensionRegistry.perform(
+                            extensionBinding.first,
+                            extensionBinding.second
+                        )
+                    }
+                    return
+                }
                 if (item.itemId != MENU_ITEM_ID) return
                 val target = menuBindings.remove(item) ?: return
                 param.result = null
@@ -969,49 +997,51 @@ object ConversationGroupRuntime {
 
     private fun appendNativeGroupChildMenu(param: MethodHook.MethodHookParam) {
         val target = nativeGroupLongClickTarget.get() ?: return
-        if (target.talker.isBlank() || isVirtualTalker(target.talker)) return
+        if (target.talker.isBlank()) return
         val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
         val activity = target.activity.get() ?: return
-        val group = ConversationGroupStore.load(activity)
-            .firstOrNull { it.id == target.groupId }
-            ?: return
-        menu.removeItem(CHILD_MENU_REMOVE_ID)
-        menu.removeItem(CHILD_MENU_MOVE_ID)
-        menu.removeItem(CHILD_MENU_PIN_ID)
-        menu.removeItem(CHILD_MENU_BOTTOM_ID)
-        if (target.talker in group.conversationIds) {
-            val removeItem = menu.add(0, CHILD_MENU_REMOVE_ID, menu.size(), "移出")
-            val moveItem = menu.add(0, CHILD_MENU_MOVE_ID, menu.size(), "移至")
-            val pinned = target.talker in group.pinnedConversationIds
-            val bottom = target.talker in group.bottomConversationIds
-            val pinItem = menu.add(
-                0,
-                CHILD_MENU_PIN_ID,
-                menu.size(),
-                if (pinned) "取消置顶" else "置顶聊天"
-            )
-            val bottomItem = menu.add(
-                0,
-                CHILD_MENU_BOTTOM_ID,
-                menu.size(),
-                if (bottom) "取消置底" else "置底聊天"
-            )
-            nativeGroupMenuBindings[removeItem] = NativeGroupMenuTarget(
-                target,
-                NativeGroupMenuAction.REMOVE
-            )
-            nativeGroupMenuBindings[moveItem] = NativeGroupMenuTarget(
-                target,
-                NativeGroupMenuAction.MOVE
-            )
-            nativeGroupMenuBindings[pinItem] = NativeGroupMenuTarget(
-                target,
-                if (pinned) NativeGroupMenuAction.UNPIN else NativeGroupMenuAction.PIN
-            )
-            nativeGroupMenuBindings[bottomItem] = NativeGroupMenuTarget(
-                target,
-                if (bottom) NativeGroupMenuAction.UNBOTTOM else NativeGroupMenuAction.BOTTOM
-            )
+        if (!isVirtualTalker(target.talker)) {
+            val group = runtimeGroups(activity)
+                .firstOrNull { it.id == target.groupId }
+                ?: return
+            menu.removeItem(CHILD_MENU_REMOVE_ID)
+            menu.removeItem(CHILD_MENU_MOVE_ID)
+            menu.removeItem(CHILD_MENU_PIN_ID)
+            menu.removeItem(CHILD_MENU_BOTTOM_ID)
+            if (target.talker in group.conversationIds) {
+                val removeItem = menu.add(0, CHILD_MENU_REMOVE_ID, menu.size(), "移出")
+                val moveItem = menu.add(0, CHILD_MENU_MOVE_ID, menu.size(), "移至")
+                val pinned = target.talker in group.pinnedConversationIds
+                val bottom = target.talker in group.bottomConversationIds
+                val pinItem = menu.add(
+                    0,
+                    CHILD_MENU_PIN_ID,
+                    menu.size(),
+                    if (pinned) "取消置顶" else "置顶聊天"
+                )
+                val bottomItem = menu.add(
+                    0,
+                    CHILD_MENU_BOTTOM_ID,
+                    menu.size(),
+                    if (bottom) "取消置底" else "置底聊天"
+                )
+                nativeGroupMenuBindings[removeItem] = NativeGroupMenuTarget(
+                    target,
+                    NativeGroupMenuAction.REMOVE
+                )
+                nativeGroupMenuBindings[moveItem] = NativeGroupMenuTarget(
+                    target,
+                    NativeGroupMenuAction.MOVE
+                )
+                nativeGroupMenuBindings[pinItem] = NativeGroupMenuTarget(
+                    target,
+                    if (pinned) NativeGroupMenuAction.UNPIN else NativeGroupMenuAction.PIN
+                )
+                nativeGroupMenuBindings[bottomItem] = NativeGroupMenuTarget(
+                    target,
+                    if (bottom) NativeGroupMenuAction.UNBOTTOM else NativeGroupMenuAction.BOTTOM
+                )
+            }
         }
         val extensionTarget = ConversationMenuExtensionTarget(activity, target.talker)
         ConversationMenuExtensionRegistry.visibleItems(extensionTarget).forEach { extension ->
@@ -1766,7 +1796,7 @@ object ConversationGroupRuntime {
             emptyList()
         }
         if (!isRuntimeGenerationActive(generation)) return
-        val virtualRows = ensureVirtualRows(database, activeGroups, generation)
+        val virtualRows = ensureVirtualRows(database, activeGroups, generation, context)
         val insertedGroupIds = virtualRows.readyGroupIds
         val groupById = groups.associateBy { it.id }
         val readyGroupIds = insertedGroupIds.filterTo(linkedSetOf()) { id ->
@@ -1902,10 +1932,15 @@ object ConversationGroupRuntime {
     private fun ensureVirtualRows(
         database: h.Hchat.hooks.api.runtime.WeChatDatabaseApi,
         groups: List<Pair<ConversationGroup, GroupSnapshot>>,
-        generation: Long
+        generation: Long,
+        hostContext: Context
     ): VirtualRowsResult {
         val ready = linkedSetOf<String>()
         val changed = linkedSetOf<String>()
+        val advancedPinPrefs = HchatStorage.preferences(
+            hostContext,
+            AdvancedPinSettings.PREFS_NAME
+        )
         val currentTalkers = groups.mapTo(hashSetOf()) { virtualTalker(it.first.id) }
         synchronized(lifecycleLock) {
             if (!isRuntimeGenerationActive(generation)) return VirtualRowsResult(ready, changed)
@@ -2003,11 +2038,15 @@ object ConversationGroupRuntime {
                     }
                 )
                 put("msgType", if (group.previewLatestMessage) latest?.messageType ?: 0 else 1)
-                put(
-                    "flag",
-                    if (group.pinned) Long.MAX_VALUE - group.order.coerceAtLeast(0)
-                    else latest?.conversationTime ?: 0L
-                )
+                put("flag", if (advancedPinPrefs.contains(
+                        AdvancedPinSettings.KEY_ORIGINAL_FLAG_PREFIX + talker
+                    )) {
+                    AdvancedPinSettings.ADVANCED_PIN_FLAG
+                } else if (group.pinned) {
+                    Long.MAX_VALUE - group.order.coerceAtLeast(0)
+                } else {
+                    latest?.conversationTime ?: 0L
+                })
                 put(
                     "digest",
                     if (group.previewLatestMessage) {
