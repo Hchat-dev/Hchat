@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewParent
 import android.widget.TextView
+import androidx.core.graphics.PathParser
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.core.MethodHook
@@ -49,6 +50,9 @@ internal object AntiRecallBadgeRuntime {
     private const val RECORD_SEPARATOR = "\u001F"
     private const val CAPTION = "已撤回"
     private const val NEAT_TEXT_VIEW_ID = 0x7f0a0f9c
+    // WCX RecallBadgeIconView 使用的 Material delete 图标路径，统一按 960 视口缩放。
+    private const val DELETE_ICON_PATH =
+        "M280,840 Q247,840 223.5,816.5 T200,760 V240 H160 V160 H360 V120 H600 V160 H800 V240 H760 V760 Q760,793 736.5,816.5 T680,840 H280 Z M680,240 H280 V760 H680 Z M360,680 H440 V320 H360 Z M520,680 H600 V320 H520 Z"
     private const val MAX_RECALLED_RECORDS = 4096
     private const val KEY_RECALLED_RECORDS = "anti_recall_badge_records"
     private const val RECALL_DIM = 0.50f
@@ -594,7 +598,7 @@ internal object AntiRecallBadgeRuntime {
         private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val icon = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val trashPath = Path()
+        private val trashPath: Path = PathParser.createPathFromPathData(DELETE_ICON_PATH) ?: Path()
         private val box = Rect()
         private val gap: Int
         private val height: Int
@@ -619,9 +623,7 @@ internal object AntiRecallBadgeRuntime {
             val scaled = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f, dm)
             text.textSize = minOf(scaled, 11f * 1.35f * dm.density)
             icon.color = foreground
-            icon.style = Paint.Style.STROKE
-            icon.strokeCap = Paint.Cap.ROUND
-            icon.strokeJoin = Paint.Join.ROUND
+            icon.style = Paint.Style.FILL
             // 参考 WCX 的浅色圆形/胶囊背景：取徽标主色的低透明度版本。
             fill.color = Color.argb(0x33, Color.red(color), Color.green(color), Color.blue(color))
             fill.isAntiAlias = true
@@ -633,22 +635,6 @@ internal object AntiRecallBadgeRuntime {
             } else {
                 height = Math.ceil((text.descent() - text.ascent()).toDouble()).toInt() + gap
                 baseline = (height - text.descent() - text.ascent()) / 2f
-            }
-            buildTrashPath()
-        }
-
-        private fun buildTrashPath() {
-            trashPath.apply {
-                reset()
-                moveTo(0.29f, 0.30f); lineTo(0.71f, 0.30f)
-                moveTo(0.41f, 0.30f); lineTo(0.41f, 0.23f)
-                quadTo(0.41f, 0.18f, 0.46f, 0.18f); lineTo(0.54f, 0.18f)
-                quadTo(0.59f, 0.18f, 0.59f, 0.23f); lineTo(0.59f, 0.30f)
-                moveTo(0.35f, 0.38f); lineTo(0.65f, 0.38f)
-                lineTo(0.62f, 0.77f); quadTo(0.615f, 0.82f, 0.57f, 0.82f)
-                lineTo(0.43f, 0.82f); quadTo(0.385f, 0.82f, 0.38f, 0.77f); close()
-                moveTo(0.45f, 0.47f); lineTo(0.45f, 0.71f)
-                moveTo(0.55f, 0.47f); lineTo(0.55f, 0.71f)
             }
         }
 
@@ -751,11 +737,11 @@ internal object AntiRecallBadgeRuntime {
             if (iconMode) {
                 val radius = height / 2f
                 canvas.drawCircle(rect.exactCenterX(), rect.exactCenterY(), radius, fill)
-                val scale = iconSize * 0.62f
-                icon.strokeWidth = 0.075f
+                val inset = iconSize * 0.20f
+                val scale = iconSize - 2f * inset
                 canvas.save()
-                canvas.translate(rect.exactCenterX() - scale / 2f, rect.exactCenterY() - scale / 2f)
-                canvas.scale(scale, scale)
+                canvas.translate(rect.left + inset, rect.top + inset)
+                canvas.scale(scale / 960f, scale / 960f)
                 canvas.drawPath(trashPath, icon)
                 canvas.restore()
                 return

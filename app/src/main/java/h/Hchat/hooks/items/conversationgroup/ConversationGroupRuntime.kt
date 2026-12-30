@@ -526,6 +526,23 @@ object ConversationGroupRuntime {
         syncAsync(context.hostContext())
     }
 
+    /** 热点路径优先复用运行时不可变快照；只有配置确实变化时才回退读库。 */
+    private fun runtimeGroups(context: Context): List<ConversationGroup> {
+        val snapshot = effectiveConversationSnapshot
+        val revision = ConversationGroupStore.cachedRevision(context)
+        if (snapshot != null && revision != null && snapshot.storeRevision == revision) {
+            return snapshot.groups
+        }
+        return ConversationGroupStore.load(context)
+    }
+
+    private fun resolveVirtualGroupId(context: Context, talker: String): String? {
+        if (!isVirtualTalker(talker)) return null
+        effectiveConversationSnapshot?.groups?.firstOrNull { virtualTalker(it.id) == talker }
+            ?.let { return it.id }
+        return ConversationGroupStore.load(context).firstOrNull { virtualTalker(it.id) == talker }?.id
+    }
+
     private fun groupClickHook(): MethodHook {
         return object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -535,11 +552,9 @@ object ConversationGroupRuntime {
                 val item = runCatching { adapter.getItemAtPosition(position) }.getOrNull() ?: return
                 val talker = virtualTalkerFromItem(item) ?: return
                 val activity = findActivity(view.context) ?: return
+                val groupId = resolveVirtualGroupId(activity, talker) ?: return
                 param.result = null
                 main.post {
-                    val groupId = ConversationGroupStore.load(activity)
-                        .firstOrNull { virtualTalker(it.id) == talker }
-                        ?.id ?: return@post
                     showGroup(activity, groupId)
                 }
             }
@@ -559,8 +574,7 @@ object ConversationGroupRuntime {
                 val talker = conversationTalkerFromItem(conversation) ?: return
                 if (!isVirtualTalker(talker)) return
                 val activity = param.args?.getOrNull(0) as? Activity ?: return
-                val groupId = ConversationGroupStore.load(context)
-                    .firstOrNull { virtualTalker(it.id) == talker }?.id ?: return
+                val groupId = resolveVirtualGroupId(context, talker) ?: return
                 param.result = true
                 main.post { showGroup(activity, groupId) }
             }
@@ -727,11 +741,12 @@ object ConversationGroupRuntime {
                     HLog.e("$TAG 微信原生分组列表无法解析会话: item=${item.javaClass.name}")
                     return
                 }
+                val childGroupId = if (isVirtualTalker(talker)) {
+                    resolveVirtualGroupId(activity, talker)
+                } else null
                 main.post {
-                    val child = ConversationGroupStore.load(activity)
-                        .firstOrNull { virtualTalker(it.id) == talker }
-                    if (child != null) {
-                        showGroup(activity, child.id)
+                    if (childGroupId != null) {
+                        showGroup(activity, childGroupId)
                     } else if (!openNativeGroupConversation(fragment, talker) &&
                         WeChatApis.conversations()?.openChat(talker) != true
                     ) {
@@ -743,8 +758,7 @@ object ConversationGroupRuntime {
     }
 
     private fun showGroup(activity: Activity, groupId: String) {
-        val group = ConversationGroupStore.load(activity).firstOrNull { it.id == groupId } ?: return
-        val talker = virtualTalker(group.id)
+        val talker = virtualTalker(groupId)
         runCatching {
             activity.startActivity(
                 Intent().setClassName(activity, NATIVE_GROUP_ACTIVITY).apply {
@@ -752,7 +766,7 @@ object ConversationGroupRuntime {
                 }
             )
         }.onFailure {
-            HLog.e("$TAG 打开微信原生分组页面失败: group=${group.id} ${it.message}", it)
+            HLog.e("$TAG 打开微信原生分组页面失败: group=$groupId ${it.message}", it)
         }
     }
 
@@ -826,7 +840,7 @@ object ConversationGroupRuntime {
         val target = fragment ?: return
         val talker = nativeGroupTalker(target)
         if (talker == null) return
-        val groups = ConversationGroupStore.load(context)
+        val groups = runtimeGroups(context)
         val group = groups.firstOrNull { virtualTalker(it.id) == talker }
         if (group == null) return
         val adapter = KavaReflector.readField(target, "adapter")
@@ -1110,10 +1124,8 @@ object ConversationGroupRuntime {
     private fun projectedOfficialSnapshot(context: Context): EffectiveConversationSnapshot? {
         if (!ConversationGroupStore.isEnabled(context)) return null
         val snapshot = effectiveConversationSnapshot ?: return null
-        return snapshot.takeIf {
-            it.account == ConversationGroupStore.accountKey() &&
-                it.groups == ConversationGroupStore.load(context)
-        }
+        val revision = ConversationGroupStore.cachedRevision(context) ?: return null
+        return snapshot.takeIf { it.storeRevision == revision }
     }
 
     private fun filterProjectedOfficialRows(context: Context, cursor: Cursor): Cursor {
@@ -1180,7 +1192,7 @@ object ConversationGroupRuntime {
         parentTalker: String,
         cursor: Cursor
     ): Cursor {
-        val groups = ConversationGroupStore.load(context)
+        val groups = runtimeGroups(context)
         val parent = groups.firstOrNull { virtualTalker(it.id) == parentTalker }
         val pinned = parent?.pinnedConversationIds.orEmpty()
         val bottom = parent?.bottomConversationIds.orEmpty()
@@ -1324,7 +1336,7 @@ object ConversationGroupRuntime {
     }
 
     private fun shareGroupedConversationIds(context: Context): Set<String> {
-        val groups = ConversationGroupStore.load(context)
+        val groups = runtimeGroups(context)
         val effective = effectiveConversationIdsForPicker(groups)
         val configured = groups.asSequence()
             .flatMap { group -> (effective[group.id] ?: group.conversationIds).asSequence() }
@@ -1407,7 +1419,7 @@ object ConversationGroupRuntime {
     private fun updateNativeGroupTitle(fragment: Any?, context: Context) {
         val target = fragment ?: return
         val talker = nativeGroupTalker(target) ?: return
-        val groupName = ConversationGroupStore.load(context)
+        val groupName = runtimeGroups(context)
             .firstOrNull { virtualTalker(it.id) == talker }
             ?.name ?: return
         setNativeGroupTitle(target, talker, groupName, KavaReflector.readField(target, "adapter"))
@@ -1811,7 +1823,8 @@ object ConversationGroupRuntime {
             projectedOfficialIds
         }
         val nextSnapshot = EffectiveConversationSnapshot(
-            account, groups, effectiveConversationIds, projectedOfficialIds, hiddenHomeIds
+            account, groups, effectiveConversationIds, projectedOfficialIds, hiddenHomeIds,
+            ConversationGroupStore.cachedRevision(context) ?: 0L
         )
         val previousSnapshot = publishConversationSnapshot(generation, nextSnapshot) ?: return
         val oldSnapshot = previousSnapshot.value
@@ -2898,7 +2911,8 @@ object ConversationGroupRuntime {
         val groups: List<ConversationGroup>,
         val conversationIds: Map<String, List<String>>,
         val projectedOfficialIds: Set<String>,
-        val hiddenHomeIds: Set<String>
+        val hiddenHomeIds: Set<String>,
+        val storeRevision: Long
     )
 
     private data class ConversationRecord(

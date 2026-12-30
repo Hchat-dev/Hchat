@@ -39,6 +39,7 @@ object ConversationGroupStore {
     private const val TAG = "[Hchat:ConversationGroup]"
     private val lock = Any()
     @Volatile private var cachedSnapshot: CachedSnapshot? = null
+    private var cacheRevision = 0L
 
     @JvmStatic
     fun accountKey(): String {
@@ -54,6 +55,20 @@ object ConversationGroupStore {
         val account = accountKey()
         if (account.isBlank()) return@synchronized emptyList()
         loadLocked(context, account, persistRepairs = true)
+    }
+
+    /**
+     * 只读当前已缓存数据的版本，不在查询/点击热路径里解析 JSON。
+     * 当原始配置变化但运行时还没完成同步时返回 null，让调用方暂不使用旧快照。
+     */
+    @JvmStatic
+    fun cachedRevision(context: Context): Long? = synchronized(lock) {
+        val account = accountKey()
+        if (account.isBlank()) return@synchronized null
+        val raw = HchatStorage.preferences(context, PREFS_NAME)
+            .getString(KEY_DATA, "").orEmpty()
+        val cached = cachedSnapshot
+        if (cached != null && cached.account == account && cached.raw == raw) cached.revision else null
     }
 
     @JvmStatic
@@ -825,7 +840,7 @@ object ConversationGroupStore {
             ?.let { return it.groups }
         if (raw.isBlank()) {
             return emptyList<ConversationGroup>().also {
-                cachedSnapshot = CachedSnapshot(account, raw, it)
+                cachedSnapshot = CachedSnapshot(account, raw, it, ++cacheRevision)
             }
         }
         var cachedRaw = raw
@@ -854,7 +869,7 @@ object ConversationGroupStore {
             HLog.e("$TAG 读取账号 $account 的聊天分组失败: ${it.message}", it)
             emptyList()
         }
-        cachedSnapshot = CachedSnapshot(account, cachedRaw, groups)
+        cachedSnapshot = CachedSnapshot(account, cachedRaw, groups, ++cacheRevision)
         return groups
     }
 
@@ -880,7 +895,7 @@ object ConversationGroupStore {
         val updatedRaw = root.toString()
         val committed = prefs.edit().putString(KEY_DATA, updatedRaw).commit()
         if (!committed) HLog.e("$TAG 保存账号 $account 的聊天分组失败")
-        else cachedSnapshot = CachedSnapshot(account, updatedRaw, groups)
+        else cachedSnapshot = CachedSnapshot(account, updatedRaw, groups, ++cacheRevision)
         return committed
     }
 
@@ -1379,6 +1394,7 @@ object ConversationGroupStore {
     private data class CachedSnapshot(
         val account: String,
         val raw: String,
-        val groups: List<ConversationGroup>
+        val groups: List<ConversationGroup>,
+        val revision: Long
     )
 }
