@@ -246,10 +246,11 @@ internal fun VoicePanel(
     }
 
     fun tool(selected: VoiceTool) {
-        if (selected == VoiceTool.RECORD || selected == VoiceTool.TTS) playback.stop()
+        if (selected == VoiceTool.RECORD || selected == VoiceTool.TTS || selected == VoiceTool.ONLINE_TTS) playback.stop()
         when (selected) {
             VoiceTool.RECORD -> studio = Studio(VoiceStudioMode.RECORD)
             VoiceTool.TTS -> studio = Studio(VoiceStudioMode.TTS)
+            VoiceTool.ONLINE_TTS -> studio = Studio(VoiceStudioMode.ONLINE_TTS)
             VoiceTool.IMPORT -> importDocument()
             VoiceTool.TRIM -> {
                 val current = playback.active

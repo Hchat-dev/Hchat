@@ -40,7 +40,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal enum class VoiceTool(val title: String) {
-    RECORD("录制语音"), TTS("文本转语音"), IMPORT("导入音频"), TRIM("音频裁剪");
+    RECORD("录制语音"), TTS("文本转语音"), ONLINE_TTS("在线语音合成"), IMPORT("导入音频"), TRIM("音频裁剪");
 
     companion object {
         fun ordered(prefs: SharedPreferences): List<VoiceTool> {

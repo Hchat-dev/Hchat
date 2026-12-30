@@ -294,6 +294,7 @@ private fun VoiceToolbar(state: VoiceBrowserState, onTool: (VoiceTool) -> Unit) 
             val (icon, label) = when (tool) {
                 VoiceTool.RECORD -> MiuixIcons.Recording to "录音"
                 VoiceTool.TTS -> MiuixIcons.VolumeUp to "合成"
+                VoiceTool.ONLINE_TTS -> MiuixIcons.VolumeUp to "在线合成"
                 VoiceTool.IMPORT -> MiuixIcons.Import to "导入"
                 VoiceTool.TRIM -> MiuixIcons.Cut to "裁剪"
             }

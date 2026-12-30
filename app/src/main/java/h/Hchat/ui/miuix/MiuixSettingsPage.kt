@@ -3988,7 +3988,8 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         VoicePreviewFeature.ID -> listOf("语音消息预览", "预览语音", "播放语音", "语音时长", "长按语音")
         VoicePanelFeature.ID -> listOf(
             "语音面板", "语音包", "长按语音键", "录制语音", "试听", "收藏语音", "文本转语音",
-            "音频裁剪", "裁剪语音", "在线裁剪", "裁剪与调音"
+            "音频裁剪", "裁剪语音", "在线裁剪", "裁剪与调音", "在线语音合成", "在线合成",
+            "悟声", "悟声语音", "在线合成语音", "API Key"
         )
         FakeMiniProgramBaseLibFeature.ID -> listOf("兼容低版本小程序", "伪装小程序宿主版本", "阻止小程序升级跳转", "微信版本较低", "官方升级页")
         SkipMiniProgramVideoAdsFeature.ID -> listOf("跳过小程序视频广告", "小程序广告", "视频广告")
