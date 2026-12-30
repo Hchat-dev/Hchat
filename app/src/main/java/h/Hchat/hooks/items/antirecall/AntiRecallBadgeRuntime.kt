@@ -1,12 +1,19 @@
 package h.Hchat.hooks.items.antirecall
 
 import android.content.Context
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.drawable.Drawable
+import android.text.TextPaint
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
-import android.widget.RelativeLayout
+import android.view.ViewParent
 import android.widget.TextView
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
@@ -14,8 +21,10 @@ import h.Hchat.hooks.core.MethodHook
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.utils.HLog
 import h.Hchat.utils.KavaReflector
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.WeakHashMap
@@ -23,21 +32,24 @@ import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 
 /**
- * 防撤回的第二种提示方式：保留原消息，但把气泡内容淡化，并在气泡外侧底部显示「已撤回」小字。
- * 位置和挂载方式参考 WeKit 的 AntiMessageRecall：不使用固定偏移，而是在预绘制时按气泡的真实屏幕位置定位。
+ * 防撤回的第二种提示方式：保留原消息、淡化气泡内容，并在气泡后面显示「已撤回」小字。
+ *
+ * 绘制和位置算法参考 WXRecall102 的 RecallBadge / BadgePosition：
+ * - 用 row.getOverlay() 绘制 Drawable，不替换微信视图的 tag、点击事件或子视图布局；
+ * - 自己发送的消息固定放在气泡下方右对齐；
+ * - 对方消息优先放在气泡右侧底部，右侧空间不足时改放气泡下方；
+ * - 下方放不下时临时增加聊天行底部 padding，滚出/回收/切换提示方式时恢复；
+ * - 目标气泡优先取 row.tag 对应的真实 holder 的 getMainContainerView()，避免 hook 参数中的
+ *   基类 RecyclerView.ViewHolder 返回整行点击区域。
  */
 internal object AntiRecallBadgeRuntime {
     private const val TAG = "[Hchat:AntiRecallBadge]"
     private const val RECORD_SEPARATOR = "\u001F"
-    private const val BADGE_TAG = "hchat_anti_recall_badge"
-    private const val RECALL_ALPHA = 0.4f
-    private const val BADGE_GAP_DP = 4f
-    private const val BADGE_PADDING_H_DP = 8f
-    private const val BADGE_PADDING_V_DP = 3f
-    private const val BADGE_RADIUS_DP = 14f
-    private const val BADGE_TEXT_SIZE = 12f
+    private const val CAPTION = "已撤回"
+    private const val NEAT_TEXT_VIEW_ID = 0x7f0a0f9c
     private const val MAX_RECALLED_RECORDS = 4096
     private const val KEY_RECALLED_RECORDS = "anti_recall_badge_records"
+    private const val RECALL_DIM = 0.50f
 
     private data class BoundMessage(
         val talker: String,
@@ -46,20 +58,8 @@ internal object AntiRecallBadgeRuntime {
         val isSelf: Boolean
     )
 
-    private class BadgeState(
-        val view: TextView,
-        var anchor: View,
-        val isSelf: Boolean,
-        var originalAlpha: Float,
-        val preDraw: ViewTreeObserver.OnPreDrawListener,
-        val rowLocation: IntArray = IntArray(2),
-        val anchorLocation: IntArray = IntArray(2),
-        var layoutSettled: Boolean = false
-    )
-
     private val boundMessages = Collections.synchronizedMap(WeakHashMap<View, BoundMessage>())
-    private val boundHolders = Collections.synchronizedMap(WeakHashMap<View, Any>())
-    private val badges = Collections.synchronizedMap(WeakHashMap<View, BadgeState>())
+    private val badges = Collections.synchronizedMap(WeakHashMap<View, RecallBadgeDrawable>())
     private val fieldCache = Collections.synchronizedMap(WeakHashMap<Class<*>, List<Field>>())
     private val holderMainContainerCache = Collections.synchronizedMap(WeakHashMap<Class<*>, Method>())
     @Volatile private var installed = false
@@ -117,11 +117,12 @@ internal object AntiRecallBadgeRuntime {
         refreshBoundViews(context, keys)
     }
 
-    /** 提示方式从气泡小字切回下方提示时，把已经挂上的小字恢复。 */
     fun clearAll() {
-        synchronized(badges) {
-            badges.keys.toList().forEach { clearBadge(it) }
+        val snapshot = synchronized(badges) { badges.entries.map { it.key to it.value } }
+        snapshot.forEach { (row, badge) ->
+            (row as? ViewGroup)?.let { badge.remove(it) }
         }
+        synchronized(badges) { badges.clear() }
     }
 
     private fun onMessageBound(context: FeatureContext, param: MethodHook.MethodHookParam) {
@@ -129,13 +130,13 @@ internal object AntiRecallBadgeRuntime {
         val holder = args.getOrNull(0)?.takeIf { findRootView(it) != null }
             ?: args.firstOrNull { it != null && findRootView(it) != null }
             ?: return
-        val row = messageRowRoot(findRootView(holder) ?: return)
+        val row = findRootView(holder) as? ViewGroup ?: return
+        // 回收复用时先移除旧消息的覆盖层和临时底部 padding。
+        clearBadge(row)
         val bound = resolveNativeMessage(args.getOrNull(1))
             ?: resolveMessageFromAdapter(param.thisObject, args)
         if (bound == null) {
             boundMessages.remove(row)
-            boundHolders.remove(row)
-            clearBadge(row)
             return
         }
         val talker = readString(bound, "getTalker", "field_talker", "talker")
@@ -144,12 +145,8 @@ internal object AntiRecallBadgeRuntime {
         val isSelf = (readLong(bound, "getIsSend", "field_isSend", "isSend") ?: 0L) != 0L
         val message = BoundMessage(talker, msgSvrId, msgId, isSelf)
         boundMessages[row] = message
-        boundHolders[row] = holder
-        if (!isBadgeMode(context.hostContext()) || !isRecalled(context.hostContext(), message)) {
-            clearBadge(row)
-            return
-        }
-        applyBadge(row, message, holder)
+        if (!isBadgeMode(context.hostContext()) || !isRecalled(context.hostContext(), message)) return
+        applyBadge(row, message)
     }
 
     private fun refreshBoundViews(context: Context, keys: Set<String>) {
@@ -162,10 +159,33 @@ internal object AntiRecallBadgeRuntime {
             view.post {
                 val current = boundMessages[view]
                 if (current == message && isBadgeMode(context) && isRecalled(context, current)) {
-                    applyBadge(view, current, boundHolders[view])
+                    (view as? ViewGroup)?.let { applyBadge(it, current) }
                 }
             }
         }
+    }
+
+    private fun applyBadge(row: ViewGroup, message: BoundMessage) {
+        if (badges[row] != null) return
+        val target = findMessageContent(row)
+        if (target == null) {
+            row.postOnAnimation {
+                val current = boundMessages[row]
+                if (current == message && isBadgeMode(row.context) &&
+                    isRecalled(row.context, current) && badges[row] == null) {
+                    applyBadge(row, current)
+                }
+            }
+            return
+        }
+        val badge = RecallBadgeDrawable(row, target, CAPTION, message.isSelf)
+        badge.attach(row, target)
+        badges[row] = badge
+    }
+
+    private fun clearBadge(row: View) {
+        val badge = badges.remove(row) ?: return
+        (row as? ViewGroup)?.let { badge.remove(it) }
     }
 
     private fun isRecalled(context: Context, message: BoundMessage): Boolean {
@@ -190,111 +210,11 @@ internal object AntiRecallBadgeRuntime {
     private fun serverKey(talker: String, svrId: Long): String = "s|$talker$RECORD_SEPARATOR$svrId"
     private fun localKey(talker: String, msgId: Long): String = "l|$talker$RECORD_SEPARATOR$msgId"
 
-    private fun applyBadge(row: View, message: BoundMessage, holder: Any?) {
-        val content = findMessageContent(row, holder) ?: return
-        val existing = badges[row]
-        if (existing != null && existing.anchor === content && existing.isSelf == message.isSelf) return
-        clearBadge(row)
-        val rowGroup = row as? ViewGroup ?: return
-        val context = row.context
-        val badge = TextView(context).apply {
-            tag = BADGE_TAG
-            text = "已撤回"
-            textSize = BADGE_TEXT_SIZE
-            setTextColor(Color.WHITE)
-            includeFontPadding = false
-            gravity = android.view.Gravity.CENTER
-            setPadding(dp(context, BADGE_PADDING_H_DP), dp(context, BADGE_PADDING_V_DP),
-                dp(context, BADGE_PADDING_H_DP), dp(context, BADGE_PADDING_V_DP))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(context, BADGE_RADIUS_DP).toFloat()
-                setColor(Color.parseColor("#7A7A7A"))
-            }
-        }
-        val params = if (rowGroup is RelativeLayout) {
-            RelativeLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        } else {
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        rowGroup.addView(badge, params)
-        val originalAlpha = content.alpha.takeIf { it != 0f } ?: 1f
-        content.alpha = RECALL_ALPHA
-        val listener = ViewTreeObserver.OnPreDrawListener {
-            badges[row]?.let { positionBadge(row, it) }
-            true
-        }
-        row.viewTreeObserver.addOnPreDrawListener(listener)
-        badges[row] = BadgeState(
-            badge, content, message.isSelf, originalAlpha, listener,
-            layoutSettled = row.width > 0 && content.width > 0 &&
-                content.width < (row.width * 0.9f).toInt()
-        )
-    }
-
-    private fun clearBadge(row: View) {
-        val state = badges.remove(row) ?: return
-        row.viewTreeObserver.removeOnPreDrawListener(state.preDraw)
-        (state.view.parent as? ViewGroup)?.removeView(state.view)
-        if (state.anchor.alpha == RECALL_ALPHA) state.anchor.alpha = state.originalAlpha
-    }
-
-    private fun positionBadge(row: View, state: BadgeState) {
-        if (!row.isAttachedToWindow || row.width == 0) return
-        // afterHookedMethod 发生在首帧布局前：此时宽度可能都是 0，初始锚点可能是整行容器。
-        // 第一帧有实际尺寸后按最终宽度重选一次，并在锚点被合并成全行时重新定位。
-        val needsReselect = !state.layoutSettled ||
-            !state.anchor.isAttachedToWindow || state.anchor.width == 0 ||
-            !isViewWithinRow(state.anchor, row) ||
-            state.anchor === row ||
-            (row.width > 0 && state.anchor.width >= (row.width * 0.9f).toInt())
-        if (needsReselect) {
-            val candidate = findMessageContent(row, boundHolders[row])
-            if (candidate != null && candidate.width > 0 && candidate !== state.anchor) {
-                if (state.anchor.alpha == RECALL_ALPHA) state.anchor.alpha = state.originalAlpha
-                val candidateAlpha = candidate.alpha.takeIf { it != 0f } ?: 1f
-                candidate.alpha = RECALL_ALPHA
-                state.anchor = candidate
-                state.originalAlpha = candidateAlpha
-            }
-            if (candidate != null && candidate.width > 0) state.layoutSettled = true
-        }
-        var anchor = state.anchor
-        if (!anchor.isAttachedToWindow || anchor.width == 0) {
-            val candidate = findMessageContent(row, boundHolders[row]) ?: return
-            if (candidate === state.anchor) return
-            if (state.anchor.alpha == RECALL_ALPHA) state.anchor.alpha = state.originalAlpha
-            state.originalAlpha = candidate.alpha.takeIf { it != 0f } ?: 1f
-            candidate.alpha = RECALL_ALPHA
-            state.anchor = candidate
-            anchor = candidate
-        }
-        val badge = state.view
-        val width = badge.measuredWidth
-        val height = badge.measuredHeight
-        if (width == 0 || height == 0) return
-        row.getLocationOnScreen(state.rowLocation)
-        anchor.getLocationOnScreen(state.anchorLocation)
-        val anchorLeft = state.anchorLocation[0] - state.rowLocation[0]
-        val anchorRight = anchorLeft + anchor.width
-        val anchorBottom = state.anchorLocation[1] - state.rowLocation[1] + anchor.height
-        val gap = dp(row.context, BADGE_GAP_DP).toFloat()
-        val rowRightLimit = (row.width - width).toFloat()
-        val targetX = if (state.isSelf) {
-            (anchorLeft - gap - width).coerceIn(0f, rowRightLimit)
-        } else {
-            (anchorRight + gap).coerceIn(0f, rowRightLimit)
-        }
-        val targetY = (anchorBottom - height).toFloat()
-            .coerceIn(0f, (row.height - height).coerceAtLeast(0).toFloat())
-        if (badge.translationX != targetX || badge.translationY != targetY) {
-            badge.translationX = targetX
-            badge.translationY = targetY
-        }
-    }
-
-    private fun findMessageContent(row: View, holderHint: Any?): View? {
-        val holder = holderHint ?: row.tag
-        var mainContainer: View? = null
+    private fun findMessageContent(row: ViewGroup): View? {
+        // 关键：使用 row.tag 上的真实消息 holder，而不是 Hook 参数里的 RecyclerView 基类。
+        // 真实 holder 会覆盖 getMainContainerView() 返回语义气泡；基类只会返回整行点击区域。
+        val holder = row.tag
+            ?: (row.parent as? View)?.tag
         if (holder != null) {
             val method = holderMainContainerCache[holder.javaClass] ?: run {
                 val found = declaredMethodsRecursive(holder.javaClass).firstOrNull {
@@ -305,20 +225,37 @@ internal object AntiRecallBadgeRuntime {
                 found
             }
             if (method != null) {
-                mainContainer = runCatching { KavaReflector.invoke(method, holder) as? View }.getOrNull()
+                val primary = runCatching { KavaReflector.invoke(method, holder) as? View }.getOrNull()
+                if (primary != null && isValidTarget(row, primary) && !isFullRowWidth(row, primary)) return primary
             }
         }
-        // Mvvm 8.0.81 的 getMainContainerView 可能是整行宽度的点击区域，直接当锚点会把小字推到行尾。
-        // 只有它确实比整行窄时才优先使用；否则先找 ItemDataTag 气泡视图或 holder 里的消息内容字段。
-        mainContainer?.takeIf { it.visibility != View.GONE && isViewWithinRow(it, row) }?.let { main ->
-            if (row.width > 0 && main.width in 1 until (row.width * 0.9f).toInt()) return main
+        // WXRecall102 的字体兜底：MMNeat7extView 就是文本消息的气泡内容视图。
+        val textView = row.findViewById<View>(NEAT_TEXT_VIEW_ID)
+        if (textView != null && isValidTarget(row, textView) && !isFullRowWidth(row, textView)) return textView
+        if (holder != null) {
+            val clickArea = readValue(holder, "clickArea") as? View
+            if (clickArea != null && isValidTarget(row, clickArea) && !isFullRowWidth(row, clickArea)) return clickArea
         }
+        // 其他消息类型/其他微信版本的兜底：可见的 ItemDataTag 气泡、holder 内容字段、背景文本气泡。
         findTaggedBubble(row)?.let { return it }
         if (holder != null) holderBubbleCandidate(holder, row)?.let { return it }
         findStructuralBubble(row)?.let { return it }
-        mainContainer?.takeIf { it.visibility != View.GONE && isViewWithinRow(it, row) }?.let { return it }
         return null
     }
+
+    private fun isValidTarget(row: ViewGroup, target: View?): Boolean {
+        if (target == null || target === row || target.visibility != View.VISIBLE) return false
+        var parent: ViewParent? = target.parent
+        while (parent != null) {
+            if (parent === row) return true
+            if (parent is View && parent.visibility != View.VISIBLE) return false
+            parent = parent.parent
+        }
+        return false
+    }
+
+    private fun isFullRowWidth(row: View, target: View): Boolean =
+        row.width > 0 && target.width > 0 && target.width >= (row.width * 0.9f).toInt()
 
     private fun findTaggedBubble(root: View): View? {
         val candidates = ArrayList<View>()
@@ -354,7 +291,7 @@ internal object AntiRecallBadgeRuntime {
             if (!View::class.java.isAssignableFrom(field.type)) continue
             val view = KavaReflector.readField(field, holder) as? View ?: continue
             if (view === row || view.visibility == View.GONE || !isViewWithinRow(view, row)) continue
-            if (row.width > 0 && view.width > 0 && view.width >= (row.width * 0.9f).toInt()) continue
+            if (isFullRowWidth(row, view)) continue
             val score = bubbleViewScore(view)
             if (score > bestScore) {
                 bestScore = score
@@ -386,7 +323,7 @@ internal object AntiRecallBadgeRuntime {
         fun visit(view: View) {
             if (view.visibility != View.VISIBLE) return
             if (view !== row && view.width > 0 && view.height > 0 && view.width < widthLimit &&
-                view.tag != BADGE_TAG && !isAuxiliaryView(view)) {
+                !isAuxiliaryView(view)) {
                 val isText = view is TextView && view.text.isNotBlank()
                 val hasText = isText || (view is ViewGroup && containsVisibleText(view))
                 val hasBackground = view.background != null
@@ -436,19 +373,6 @@ internal object AntiRecallBadgeRuntime {
         return false
     }
 
-    private fun messageRowRoot(view: View): View {
-        var current = view
-        repeat(10) {
-            val parent = current.parent as? ViewGroup ?: return view
-            val name = parent.javaClass.name
-            if (name.contains("RecyclerView") || name.contains("ListView") || name.contains("ScrollView")) {
-                return current
-            }
-            current = parent
-        }
-        return view
-    }
-
     private fun findRootView(holder: Any): View? {
         (KavaReflector.readField(holder, "itemView") as? View)?.let { return it }
         return fieldsRecursive(holder.javaClass)
@@ -487,7 +411,9 @@ internal object AntiRecallBadgeRuntime {
     }
 
     private fun resolveMessageFromAdapter(bindObject: Any?, args: Array<Any?>): Any? {
-        val position = args.lastOrNull { it is Int } as? Int ?: return null
+        val position = args.getOrNull(2) as? Int
+            ?: args.firstOrNull { it is Int } as? Int
+            ?: return null
         if (bindObject == null) return null
         for (field in fieldsRecursive(bindObject.javaClass)) {
             val value = KavaReflector.readField(field, bindObject) ?: continue
@@ -585,7 +511,8 @@ internal object AntiRecallBadgeRuntime {
         }
         return methods.firstOrNull { method ->
             val types = method.parameterTypes
-            !java.lang.reflect.Modifier.isAbstract(method.modifiers) && types.size >= 3 &&
+            !Modifier.isAbstract(method.modifiers) && !Modifier.isStatic(method.modifiers) &&
+                types.size >= 3 &&
                 types.any { it == Integer.TYPE || it == Integer::class.java } &&
                 types.any { candidate ->
                     fieldsRecursive(candidate).any { View::class.java.isAssignableFrom(it.type) }
@@ -595,4 +522,182 @@ internal object AntiRecallBadgeRuntime {
 
     private fun dp(context: Context, value: Float): Int =
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
+
+    /** 参考 WXRecall102 的 BadgePosition。坐标均为聊天行内部坐标。 */
+    private data class BadgePosition(
+        val x: Int,
+        val y: Int,
+        val below: Boolean
+    ) {
+        companion object {
+            fun place(
+                rowWidth: Int,
+                rowHeight: Int,
+                right: Int,
+                bottom: Int,
+                width: Int,
+                height: Int,
+                gap: Int,
+                sent: Boolean
+            ): BadgePosition {
+                val below = sent || right + width + 2 * gap > rowWidth
+                val rawX = if (below) right - width else right + gap
+                val rawY = if (below) bottom + gap else bottom - height
+                val x = rawX.coerceIn(0, (rowWidth - width).coerceAtLeast(0))
+                val y = rawY.coerceIn(0, (rowHeight - height).coerceAtLeast(0))
+                return BadgePosition(x, y, below)
+            }
+        }
+    }
+
+    /** 参考 WXRecall102 的 RecallBadge，绘制在聊天行 overlay 上，不占用也没有替换宿主子视图。 */
+    private class RecallBadgeDrawable(
+        row: ViewGroup,
+        target: View,
+        private var caption: String,
+        private val sent: Boolean
+    ) : Drawable(), View.OnLayoutChangeListener {
+        private val rowRef = WeakReference(row)
+        private val targetRef = WeakReference(target)
+        private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val box = Rect()
+        private val gap: Int
+        private val height: Int
+        private val originalBottom: Int
+        private val originalAlpha: Float
+        private val baseline: Float
+        private var visible = ""
+        private var extra = 0
+        private var active = false
+
+        init {
+            originalAlpha = target.alpha
+            originalBottom = row.paddingBottom
+            val dm = row.resources.displayMetrics
+            val dark = row.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                Configuration.UI_MODE_NIGHT_YES
+            text.setColor(if (dark) 0xffd4d4d4.toInt() else 0xffffffff.toInt())
+            text.textAlign = Paint.Align.CENTER
+            val scaled = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f, dm)
+            text.textSize = minOf(scaled, 11f * 1.35f * dm.density)
+            fill.color = if (dark) 0xff3a3c3f.toInt() else 0xff7a7a7a.toInt()
+            fill.isAntiAlias = true
+            gap = maxOf(1, Math.round(5f * dm.density))
+            height = Math.ceil((text.descent() - text.ascent()).toDouble()).toInt() + gap
+            baseline = (height - text.descent() - text.ascent()) / 2f
+        }
+
+        fun caption(value: String) {
+            caption = value
+            update()
+        }
+
+        fun attach(row: ViewGroup, target: View) {
+            active = true
+            target.alpha = originalAlpha * RECALL_DIM
+            row.overlay.add(this)
+            row.addOnLayoutChangeListener(this)
+            target.addOnLayoutChangeListener(this)
+            update()
+        }
+
+        fun remove(row: ViewGroup) {
+            active = false
+            row.removeOnLayoutChangeListener(this)
+            row.overlay.remove(this)
+            val target = targetRef.get()
+            if (target != null) {
+                target.removeOnLayoutChangeListener(this)
+                if (kotlin.math.abs(target.alpha - originalAlpha * RECALL_DIM) < .001f) {
+                    target.alpha = originalAlpha
+                }
+            }
+            if (extra > 0 && row.paddingBottom == originalBottom + extra) pad(row, 0)
+        }
+
+        override fun onLayoutChange(
+            v: View,
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int,
+            oldLeft: Int,
+            oldTop: Int,
+            oldRight: Int,
+            oldBottom: Int
+        ) {
+            update()
+        }
+
+        private fun pad(row: ViewGroup, amount: Int) {
+            extra = amount
+            row.setPadding(
+                row.paddingLeft,
+                row.paddingTop,
+                row.paddingRight,
+                originalBottom + amount
+            )
+        }
+
+        private fun update() {
+            val row = rowRef.get()
+            val target = targetRef.get()
+            if (!active || row == null || target == null || row.width == 0 ||
+                target.width == 0 || target.height == 0 || target.visibility != View.VISIBLE) {
+                setBounds(0, 0, 0, 0)
+                return
+            }
+            target.getDrawingRect(box)
+            try {
+                row.offsetDescendantRectToMyCoords(target, box)
+            } catch (detached: IllegalArgumentException) {
+                setBounds(0, 0, 0, 0)
+                return
+            }
+            // 预留头像列；自己发送的气泡始终在气泡下方右对齐，避免短气泡放不下时压住头像/气泡。
+            var max = (row.width - 2 * gap).coerceAtLeast(0)
+            if (sent) max = minOf(max, (box.right - 2 * gap).coerceAtLeast(0))
+            visible = TextUtils.ellipsize(caption, text, max.toFloat(), TextUtils.TruncateAt.END).toString()
+            val width = Math.ceil(text.measureText(visible).toDouble()).toInt() + 2 * gap
+            val position = BadgePosition.place(
+                row.width, row.height, box.right, box.bottom,
+                width, height, gap, sent
+            )
+            if (row.paddingBottom == originalBottom + extra) {
+                if (position.below && extra == 0 && box.bottom + gap + height > row.height) {
+                    pad(row, gap + height)
+                } else if (!position.below && extra != 0) {
+                    pad(row, 0)
+                }
+            }
+            setBounds(position.x, position.y, position.x + width, position.y + height)
+            invalidateSelf()
+        }
+
+        override fun draw(canvas: Canvas) {
+            val rect = bounds
+            if (rect.isEmpty || visible.isEmpty()) return
+            val radius = height / 2f
+            canvas.drawRoundRect(
+                rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(),
+                radius, radius, fill
+            )
+            canvas.drawText(visible, rect.exactCenterX(), rect.top + baseline, text)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+        override fun setAlpha(alpha: Int) {
+            fill.alpha = alpha
+            text.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fill.colorFilter = colorFilter
+            text.colorFilter = colorFilter
+        }
+    }
 }

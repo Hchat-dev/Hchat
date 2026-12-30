@@ -1551,7 +1551,7 @@ sFastMyWxid
 
 防撤回提示模板支持 `{name}`、`{content}`、`{sendTime}` 和 `{recallTime}`，设置页分别显示为撤回者、文字内容、发送时间和撤回时间。发送时间取被撤回原消息的创建时间；撤回时间优先取微信撤回事件的服务端时间，无法解析时回退到本机收到事件的时间。模板包含任一时间变量时显示共用的时间格式输入，默认 `yyyy-MM-dd HH:mm:ss`；保存前按 `SimpleDateFormat` 校验，运行时遇到旧配置或异常格式则回退默认格式。
 
-防撤回提示支持两种方式，设置页「提示方式」可选择：默认「下方提示」继续在原消息下方插入提示；「气泡后小字」参考 WeKit 的 `AntiMessageRecall`，保留原消息并淡化气泡内容，在消息气泡外侧底部显示圆角「已撤回」小字（自己发送的消息在气泡左侧，对方消息在气泡右侧，按预绘制时的真实布局定位）。已撤回记录按会话与服务端消息 ID（兼存本地消息 ID）持久化到 `Hchat_anti_recall_config`，通过 `MvvmChattingItem.onBindView` 后的消息绑定重新挂载并在回收/切换提示方式时清理，不依赖固定气泡偏移。开启「显示撤回提示」且选择气泡小字时不再额外插入下方提示行。
+防撤回提示支持两种方式，设置页「提示方式」可选择：默认「下方提示」继续在原消息下方插入提示；「气泡后小字」参考 WeKit `AntiMessageRecall` 和 WXRecall102 `RecallBadge/BadgePosition`，保留原消息并淡化气泡内容（alpha≈0.5），在聊天行 `getOverlay()` 上绘制圆角「已撤回」小字，不占用/替换宿主子视图和点击事件。自己发送的消息始终在气泡下方右对齐；对方消息优先在气泡右侧底部，右侧放不下时改放气泡下方；下方空间不足时临时增加该行底部 padding 并在移除时恢复。气泡锚点优先使用 `row.tag` 真实 holder 的 `getMainContainerView()`（避免 `onBindView` 参数里的 RecyclerView 基类返回整行区域），再回退 `MMNeat7extView`、clickArea、ItemDataTag 和结构化背景文本气泡。已撤回记录按会话与服务端消息 ID（兼存本地消息 ID）持久化到 `Hchat_anti_recall_config`，通过 `MvvmChattingItem.onBindView` 后的消息绑定重新挂载并在回收/切换提示方式时清理。开启「显示撤回提示」且选择气泡小字时不再额外插入下方提示行。
 
 8.0.81 的 `message.createTime` 为毫秒；微信系统提示插入链路 `e24.l#a` 通过 `o61.ba.p(talker, seconds)` 写入毫秒时间。模块必须从系统提示入口解析并 hook 静态 `(String,long)->long` 时间工具（8.0.80 为 `w41.ba#o`，8.0.81 为 `o61.ba#p`），否则 `insertSystemMessageAt` 会因 createTime hook 未就绪直接失败，表现为“撤回被拦住但没有提示”。插入成功后若当前正打开该会话，需延迟约 350ms 重建 `ChattingUI`，让 8.0.81 的 MVVM 聊天列表重新读取消息。
 
