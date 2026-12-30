@@ -19,7 +19,7 @@ object AntiRecallSettings {
     const val DEFAULT_NOTICE_STYLE = NOTICE_STYLE_NOTICE
     const val BADGE_TYPE_ICON = "icon"
     const val BADGE_TYPE_TEXT = "text"
-    const val DEFAULT_BADGE_TYPE = BADGE_TYPE_TEXT
+    const val DEFAULT_BADGE_TYPE = BADGE_TYPE_ICON
     const val DEFAULT_BADGE_COLOR = "#E58A9A"
     const val LEGACY_NOTICE_TEXT = "已阻止一条撤回消息"
     const val DEFAULT_NOTICE_TEXT = "{name}撤回了上一条消息 {content}"
