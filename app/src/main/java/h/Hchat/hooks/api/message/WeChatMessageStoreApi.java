@@ -565,6 +565,10 @@ public final class WeChatMessageStoreApi {
     }
 
     private WeChatMessage toMessage(Map<String, Object> row) {
+        String source = str(row, "msgSource");
+        if (source.trim().isEmpty() && row.get("lvbuffer") instanceof byte[]) {
+            source = WeChatMessage.msgSourceFromLvBuffer((byte[]) row.get("lvbuffer"));
+        }
         return new WeChatMessage(
                 longValue(row, "msgId"),
                 longValue(row, "msgSvrId"),
@@ -578,7 +582,7 @@ public final class WeChatMessageStoreApi {
                 str(row, "reserved"),
                 str(row, "transContent"),
                 intValue(row, "flag"),
-                str(row, "msgSource"),
+                source,
                 selfWxId());
     }
 

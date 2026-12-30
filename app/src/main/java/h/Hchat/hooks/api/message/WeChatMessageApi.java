@@ -757,14 +757,20 @@ public final class WeChatMessageApi {
     }
 
     public boolean sendTextWithAtList(String talker, String text, List<String> atWxIds) {
-        if (TextUtils.isEmpty(talker) || TextUtils.isEmpty(text)) {
-            log("发送@文本失败: talker/text 为空");
-            return false;
-        }
+        List<String> mentions = cleanAtList(atWxIds);
+        if (mentions.isEmpty()) return sendText(talker, text);
+        return sendMentionedText(talker, text, mentions, true);
+    }
 
-        List<String> cleanAtList = cleanAtList(atWxIds);
-        if (cleanAtList.isEmpty()) {
-            return sendText(talker, text);
+    /** 复读保留原文和原有的 @ 分隔符，不重复套用发送模板。 */
+    public boolean repeatTextWithAtList(String talker, String text, List<String> atWxIds) {
+        return sendMentionedText(talker, text, cleanAtList(atWxIds), false);
+    }
+
+    private boolean sendMentionedText(String talker, String text, List<String> mentions, boolean applyFormat) {
+        if (TextUtils.isEmpty(talker) || TextUtils.isEmpty(text) || mentions.isEmpty()) {
+            log("发送@文本失败: 会话、正文或艾特名单为空");
+            return false;
         }
         if (!canSendAt()) {
             log("发送@文本失败: Object构造器不可用");
@@ -773,19 +779,19 @@ public final class WeChatMessageApi {
 
         installNetworkHook();
         try {
-            String formattedText = OutgoingTextDecoratorRegistry.decorateText(talker, text);
+            String formattedText = applyFormat ? OutgoingTextDecoratorRegistry.decorateText(talker, text) : text;
             Object request = newTextRequest(
                     talker,
                     formattedText,
                     SEND_FLAG_MSGSOURCE,
-                    buildAtMsgSource(cleanAtList));
+                    buildAtMsgSource(mentions));
             boolean result = networkDispatcher.send(request);
             if (result) {
                 dispatchLocalSend(
                         talker,
                         formattedText,
                         MESSAGE_TYPE_TEXT,
-                        buildAtMsgSource(cleanAtList));
+                        buildAtMsgSource(mentions));
             }
             log("发送@文本" + (result ? "成功" : "失败") + ": " + talker);
             return result;

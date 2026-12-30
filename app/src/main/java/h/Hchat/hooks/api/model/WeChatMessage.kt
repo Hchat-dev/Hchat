@@ -1,6 +1,7 @@
 package h.Hchat.hooks.api.model
 
 import h.Hchat.utils.XmlValueReader
+import java.nio.ByteBuffer
 
 class WeChatMessage(
     @JvmField val msgId: Long,
@@ -393,6 +394,21 @@ class WeChatMessage(
         private const val MAX_WECHAT_AT_LENGTH = 40
         private val AT_ALL_LABELS = setOf("所有人", "all", "everyone", "全員", "모두")
 
+        // BaseMsgInfo 的 lvbuffer 依次写入字符串、整型和当前消息的 msgSource。
+        @JvmStatic
+        fun msgSourceFromLvBuffer(buffer: ByteArray?): String {
+            if (buffer == null || buffer.size < 10 || buffer.first() != '{'.code.toByte() ||
+                buffer.last() != '}'.code.toByte()
+            ) return ""
+            val bytes = ByteBuffer.wrap(buffer, 1, buffer.size - 2)
+            val firstLength = bytes.short.toInt()
+            if (firstLength < 0 || bytes.remaining() < firstLength + 6) return ""
+            bytes.position(bytes.position() + firstLength + 4)
+            val sourceLength = bytes.short.toInt()
+            if (sourceLength !in 1..bytes.remaining()) return ""
+            return String(buffer, bytes.position(), sourceLength, Charsets.UTF_8)
+        }
+
         @JvmStatic
         fun parseAtUserList(msgSource: String?): List<String> {
             val source = msgSource.orEmpty()
@@ -467,7 +483,7 @@ class WeChatMessage(
             return when (classifyAtMention(msgSource, content, selfWxId)) {
                 AtMentionType.AT_ALL -> listOf("notify@all")
                 AtMentionType.ANNOUNCEMENT_ALL -> listOf("announcement@all")
-                else -> parseAtUserList(msgSource)
+                else -> parseAtUserList(unescapeXml(msgSource.orEmpty()))
             }
         }
 

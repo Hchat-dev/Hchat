@@ -34,6 +34,7 @@ import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.utils.KavaReflector
+import h.Hchat.utils.XmlValueReader
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -191,7 +192,7 @@ private class SwipeQuoteAdapter(
     private fun isRepeatMenuSupported(target: QuoteTarget): Boolean {
         val message = runCatching {
             messageFromNative(target.nativeMessage, target.talker, target.msgId)
-                ?: WeChatApis.messageStore()?.getMessageById(target.msgId)
+                ?: WeChatApis.messageStore()?.getMessageById(target.talker, target.msgId)
         }.getOrNull() ?: return false
         if (isUnsupportedRepeatMessage(message)) return false
         val normalizedType = WeChatMessageTypes.normalize(message.type)
@@ -699,7 +700,8 @@ private class SwipeQuoteAdapter(
             val selection = repeatSelectionForTarget(target) ?: return false
             val message = selection.message
             if (isUnsupportedRepeatMessage(message)) return false
-            if (message.isQuote()) return repeatQuoteMessage(talker, message)
+            repeatWithMentions(selection)?.let { return it }
+            if (message.isQuote() && repeatQuoteMessage(talker, message)) return true
             if (message.isVoice() && repeatVoiceSilentlyAsync(
                     talker,
                     message,
@@ -718,7 +720,9 @@ private class SwipeQuoteAdapter(
 
     private fun repeatSelectionForTarget(target: QuoteTarget): RepeatMessageSelection? {
         return runCatching {
-            val storedMessage = runCatching { WeChatApis.messageStore()?.getMessageById(target.msgId) }.getOrNull()
+            val storedMessage = runCatching {
+                WeChatApis.messageStore()?.getMessageById(target.talker, target.msgId)
+            }.getOrNull()
             val nativeMessage = messageFromNative(target.nativeMessage, target.talker, target.msgId)
             val message = chooseRepeatMessage(storedMessage, nativeMessage) ?: return@runCatching null
             RepeatMessageSelection(message, storedMessage, nativeMessage)
@@ -741,6 +745,40 @@ private class SwipeQuoteAdapter(
 
     private fun isUnsupportedRepeatMessage(message: WeChatMessage): Boolean {
         return message.isRedPacket() || message.isTransfer()
+    }
+
+    // null 表示继续普通复读。已交给带 @ 的发送接口后，即使失败也不能再转发一次。
+    private fun repeatWithMentions(selection: RepeatMessageSelection): Boolean? {
+        val message = selection.message
+        if (!message.isChatroom() && !message.isImChatroom()) return null
+        val quote = message.isApp() && message.isQuote()
+        if (!quote && !WeChatMessageTypes.isChatText(message.type)) return null
+
+        val text = when {
+            quote -> XmlValueReader.getTagValue(message.bodyContent(), "title")
+            message.isOutgoing() -> message.content
+            else -> message.bodyContent()
+        }
+        if (text.isBlank()) return null
+
+        // getMsgSource() 可能从正文或被引用的旧消息取值，发送提醒只认本条消息的元数据。
+        val sources = sequence {
+            yield(selection.storedMessage?.msgSource)
+            yield(selection.nativeMessage?.msgSource)
+            if (quote) yield(XmlValueReader.getAppMsgSource(message.bodyContent()))
+        }
+        val self = message.selfWxId.ifBlank { WeChatApis.account()?.selfWxId().orEmpty() }
+        val mentions = sources.filterNot { it.isNullOrBlank() }.distinct()
+            .map { WeChatMessage.effectiveAtUserList(it, text, self) }
+            .firstOrNull { it.isNotEmpty() } ?: return null
+        if ("announcement@all" in mentions) return null
+
+        val sender = WeChatApis.message()?.sender() ?: return false
+        return if (quote) {
+            sender.sendQuote(message.talker, message, text, mentions)
+        } else {
+            sender.repeatTextWithAtList(message.talker, text, mentions)
+        }
     }
 
     private fun repeatQuoteMessage(talker: String, message: WeChatMessage): Boolean {
@@ -868,14 +906,22 @@ private class SwipeQuoteAdapter(
 
     private fun messageFromNative(nativeMessage: Any?, talker: String, msgId: Long): WeChatMessage? {
         val source = nativeMessage ?: return null
+        if (messageId(source) != msgId) return null
+        val sourceTalker = readMessageValue(source, "getTalker", "field_talker", "talker") as? String
+        if (!sourceTalker.isNullOrBlank() && sourceTalker != talker) return null
         val content = nativeMessageContent(source)
         val type = parseInt(readMessageValue(source, "getType", "field_type", "type"))
             ?.takeIf { it > 0 }
             ?: WeChatMessage.inferType(content)
         if (type <= 0) return null
         val imagePath = readMessageValue(source, "getImgPath", "field_imgPath", "imgPath") as? String ?: ""
-        val sourceTalker = readMessageValue(source, "getTalker", "field_talker", "talker") as? String ?: talker
-        val msgSource = readMessageValue(source, "getMsgSource", "field_msgSource", "msgSource") as? String ?: ""
+        val msgSource = (readMessageValue(source, "getMsgSource", "field_msgSource", "msgSource") as? String)
+            .orEmpty()
+            .ifBlank { (KavaReflector.readField(source, "G") as? String).orEmpty() }
+            .ifBlank {
+                val buffer = readMessageValue(source, "getLvBuffer", "field_lvbuffer", "lvbuffer")
+                WeChatMessage.msgSourceFromLvBuffer(buffer as? ByteArray)
+            }
         val isSend = parseInt(readMessageValue(source, "getIsSend", "field_isSend", "isSend")) ?: 0
         return WeChatMessage(
             msgId,
@@ -884,7 +930,7 @@ private class SwipeQuoteAdapter(
             0,
             isSend,
             0L,
-            sourceTalker,
+            talker,
             content,
             imagePath,
             "",
