@@ -30,6 +30,7 @@ import h.Hchat.hooks.core.ConversationMenuExtensionTarget
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.items.advancedpin.AdvancedPinSettings
+import h.Hchat.hooks.items.conversationpriority.ConversationPriorityStore
 import h.Hchat.hooks.items.quickcontactedit.ConversationMenuLocator
 import h.Hchat.hooks.items.secretfriend.SecretFriendState
 import h.Hchat.preferences.HchatStorage
@@ -173,6 +174,20 @@ object ConversationGroupRuntime {
             HLog.e("$TAG 会话列表刷新失败: ${error.message}", error)
             false
         }
+    }
+
+    /** 重新查询当前可见的聊天分组二级页，供优先级等会话排序变更后立即生效。 */
+    @JvmStatic
+    fun refreshVisibleGroupPages(): Boolean {
+        val method = nativeGroupRefreshMethod ?: return false
+        val adapters = synchronized(nativeGroupAdapterParents) {
+            nativeGroupAdapterParents.keys.toList()
+        }
+        var refreshed = false
+        adapters.forEach { adapter ->
+            if (KavaReflector.invokeSuccessfully(method, adapter)) refreshed = true
+        }
+        return refreshed
     }
 
     @JvmStatic
@@ -1234,6 +1249,12 @@ object ConversationGroupRuntime {
         val pinnedRanks = pinned.withIndex().associate { (index, talker) -> talker to index }
         val bottomRanks = bottom.withIndex().associate { (index, talker) -> talker to index }
         val customRanks = conversationOrder.withIndex().associate { (index, talker) -> talker to index }
+        val priorities = if (ConversationPriorityStore.enabled(context)) {
+            ConversationPriorityStore.ensureLoaded(context)
+            ConversationPriorityStore.current()
+        } else {
+            emptyMap()
+        }
         val columns = cursor.columnNames
         val rows = arrayListOf<Triple<Int, Int, Array<Any?>>>()
         var originalIndex = 0
@@ -1267,9 +1288,15 @@ object ConversationGroupRuntime {
         }
         runCatching { cursor.close() }
         val orderedRows = if (customRanks.isEmpty()) {
-            rows.sortedWith(
-                compareBy<Triple<Int, Int, Array<Any?>>> { it.first }.thenBy { it.second }
-            )
+            // 会话优先级排序：分组内仍先按分组置顶/置底分区，同一分区内优先级大的靠前，
+            // 未设置优先级时完全沿用原生顺序。
+            (0..2).flatMap { section ->
+                rows.filter { it.first == section }.sortedWith(
+                    compareByDescending<Triple<Int, Int, Array<Any?>>> { item ->
+                        priorities[item.third[usernameIndex]?.toString().orEmpty()] ?: 0
+                    }.thenBy { it.second }
+                )
+            }
         } else {
             (0..2).flatMap { section ->
                 val sectionRows = rows.filter { it.first == section }
@@ -1277,7 +1304,11 @@ object ConversationGroupRuntime {
                     .filterNot { row ->
                         isVirtualTalker(row.third[usernameIndex]?.toString())
                     }
-                    .sortedBy { it.second }
+                    .sortedWith(
+                        compareByDescending<Triple<Int, Int, Array<Any?>>> { row ->
+                            priorities[row.third[usernameIndex]?.toString().orEmpty()] ?: 0
+                        }.thenBy { it.second }
+                    )
                     .iterator()
                 sectionRows.map { row ->
                     if (isVirtualTalker(row.third[usernameIndex]?.toString())) {

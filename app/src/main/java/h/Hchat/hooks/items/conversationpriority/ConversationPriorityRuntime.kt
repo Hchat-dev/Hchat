@@ -432,6 +432,8 @@ internal class ConversationPriorityRuntime(
     private fun reloadHome() {
         val reloaded = runCatching { ConversationGroupRuntime.reloadConversationList() }.getOrDefault(false)
         if (!reloaded) ConversationGroupHomeProjection.refresh()
+        // 当前可能正处于某个聊天分组二级页；首页刷新不会更新它的独立适配器。
+        ConversationGroupRuntime.refreshVisibleGroupPages()
     }
 
     private fun conversationOf(item: Any?): Any? {
