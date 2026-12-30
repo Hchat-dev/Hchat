@@ -75,12 +75,12 @@ internal class VoiceStudioSession(
         }
     }
 
-    fun synthesizeOnline(text: String, voiceId: String, apiKey: String) {
+    fun synthesizeOnline(text: String, voiceId: String, apiKey: String, options: OnlineTtsOptions) {
         produce("正在合成", ".mp3", text.take(24), text) { output ->
             runInterruptible {
                 val client = onlineSynthesis ?: OnlineVoiceSynthesisClient().also { onlineSynthesis = it }
                 ensureActive()
-                client.synthesize(text, voiceId, apiKey, output)
+                client.synthesize(text, voiceId, apiKey, options, output)
             }
         }
     }
