@@ -46,14 +46,15 @@ internal object AntiRecallBadgeRuntime {
         val isSelf: Boolean
     )
 
-    private data class BadgeState(
+    private class BadgeState(
         val view: TextView,
-        val anchor: View,
+        var anchor: View,
         val isSelf: Boolean,
-        val originalAlpha: Float,
+        var originalAlpha: Float,
         val preDraw: ViewTreeObserver.OnPreDrawListener,
         val rowLocation: IntArray = IntArray(2),
-        val anchorLocation: IntArray = IntArray(2)
+        val anchorLocation: IntArray = IntArray(2),
+        var layoutSettled: Boolean = false
     )
 
     private val boundMessages = Collections.synchronizedMap(WeakHashMap<View, BoundMessage>())
@@ -223,7 +224,11 @@ internal object AntiRecallBadgeRuntime {
             true
         }
         row.viewTreeObserver.addOnPreDrawListener(listener)
-        badges[row] = BadgeState(badge, content, message.isSelf, originalAlpha, listener)
+        badges[row] = BadgeState(
+            badge, content, message.isSelf, originalAlpha, listener,
+            layoutSettled = row.width > 0 && content.width > 0 &&
+                content.width < (row.width * 0.9f).toInt()
+        )
     }
 
     private fun clearBadge(row: View) {
@@ -235,13 +240,33 @@ internal object AntiRecallBadgeRuntime {
 
     private fun positionBadge(row: View, state: BadgeState) {
         if (!row.isAttachedToWindow || row.width == 0) return
+        // afterHookedMethod 发生在首帧布局前：此时宽度可能都是 0，初始锚点可能是整行容器。
+        // 第一帧有实际尺寸后按最终宽度重选一次，并在锚点被合并成全行时重新定位。
+        val needsReselect = !state.layoutSettled ||
+            !state.anchor.isAttachedToWindow || state.anchor.width == 0 ||
+            !isViewWithinRow(state.anchor, row) ||
+            state.anchor === row ||
+            (row.width > 0 && state.anchor.width >= (row.width * 0.9f).toInt())
+        if (needsReselect) {
+            val candidate = findMessageContent(row, boundHolders[row])
+            if (candidate != null && candidate.width > 0 && candidate !== state.anchor) {
+                if (state.anchor.alpha == RECALL_ALPHA) state.anchor.alpha = state.originalAlpha
+                val candidateAlpha = candidate.alpha.takeIf { it != 0f } ?: 1f
+                candidate.alpha = RECALL_ALPHA
+                state.anchor = candidate
+                state.originalAlpha = candidateAlpha
+            }
+            if (candidate != null && candidate.width > 0) state.layoutSettled = true
+        }
         var anchor = state.anchor
         if (!anchor.isAttachedToWindow || anchor.width == 0) {
-            anchor = findMessageContent(row, boundHolders[row]) ?: return
-            val replacement = state.copy(anchor = anchor)
-            badges[row] = replacement
+            val candidate = findMessageContent(row, boundHolders[row]) ?: return
+            if (candidate === state.anchor) return
             if (state.anchor.alpha == RECALL_ALPHA) state.anchor.alpha = state.originalAlpha
-            anchor.alpha = RECALL_ALPHA
+            state.originalAlpha = candidate.alpha.takeIf { it != 0f } ?: 1f
+            candidate.alpha = RECALL_ALPHA
+            state.anchor = candidate
+            anchor = candidate
         }
         val badge = state.view
         val width = badge.measuredWidth
@@ -290,6 +315,7 @@ internal object AntiRecallBadgeRuntime {
         }
         findTaggedBubble(row)?.let { return it }
         if (holder != null) holderBubbleCandidate(holder, row)?.let { return it }
+        findStructuralBubble(row)?.let { return it }
         mainContainer?.takeIf { it.visibility != View.GONE && isViewWithinRow(it, row) }?.let { return it }
         return null
     }
@@ -307,7 +333,11 @@ internal object AntiRecallBadgeRuntime {
             }
         }
         collect(root)
-        return candidates.maxByOrNull { view ->
+        val pool = if (root.width > 0) {
+            candidates.filter { it.width in 1 until (root.width * 0.9f).toInt() }
+        } else candidates
+        if (pool.isEmpty()) return null
+        return pool.maxByOrNull { view ->
             if (view.width > 0 && view.height > 0) view.width.toLong() * view.height else 0L
         }
     }
@@ -324,6 +354,7 @@ internal object AntiRecallBadgeRuntime {
             if (!View::class.java.isAssignableFrom(field.type)) continue
             val view = KavaReflector.readField(field, holder) as? View ?: continue
             if (view === row || view.visibility == View.GONE || !isViewWithinRow(view, row)) continue
+            if (row.width > 0 && view.width > 0 && view.width >= (row.width * 0.9f).toInt()) continue
             val score = bubbleViewScore(view)
             if (score > bestScore) {
                 bestScore = score
@@ -345,6 +376,55 @@ internal object AntiRecallBadgeRuntime {
         if (view.contentDescription?.toString().orEmpty().contains("avatar", ignoreCase = true)) score -= 600
         if (width in 1..dp(view.context, 72f) && height in 1..dp(view.context, 72f)) score -= 500
         return score
+    }
+
+    private fun findStructuralBubble(row: View): View? {
+        if (row.width <= 0) return null
+        val widthLimit = (row.width * 0.9f).toInt()
+        var best: View? = null
+        var bestScore = 0
+        fun visit(view: View) {
+            if (view.visibility != View.VISIBLE) return
+            if (view !== row && view.width > 0 && view.height > 0 && view.width < widthLimit &&
+                view.tag != BADGE_TAG && !isAuxiliaryView(view)) {
+                val isText = view is TextView && view.text.isNotBlank()
+                val hasText = isText || (view is ViewGroup && containsVisibleText(view))
+                val hasBackground = view.background != null
+                if (hasBackground || hasText) {
+                    var score = view.width.coerceAtMost(dp(view.context, 420f)) +
+                        view.height.coerceAtMost(dp(view.context, 420f))
+                    if (hasBackground) score += 2000
+                    if (hasText) score += 400
+                    if (view is ViewGroup) score += view.childCount.coerceAtMost(8) * 20
+                    if (score > bestScore) {
+                        bestScore = score
+                        best = view
+                    }
+                }
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) visit(view.getChildAt(index))
+            }
+        }
+        visit(row)
+        return best
+    }
+
+    private fun containsVisibleText(group: ViewGroup): Boolean {
+        for (index in 0 until group.childCount) {
+            val child = group.getChildAt(index)
+            if (child.visibility != View.VISIBLE) continue
+            if (child is TextView && child.text.isNotBlank()) return true
+            if (child is ViewGroup && containsVisibleText(child)) return true
+        }
+        return false
+    }
+
+    private fun isAuxiliaryView(view: View): Boolean {
+        val name = view.javaClass.name.lowercase()
+        val description = view.contentDescription?.toString().orEmpty().lowercase()
+        return name.contains("avatar") || name.contains("time") || name.contains("status") ||
+            description.contains("avatar")
     }
 
     private fun isViewWithinRow(view: View, row: View): Boolean {
