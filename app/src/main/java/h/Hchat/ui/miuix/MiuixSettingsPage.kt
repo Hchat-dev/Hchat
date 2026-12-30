@@ -3986,12 +3986,18 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         HideWindowsOnlineFeature.ID -> listOf("隐藏 Windows 在线", "Windows 在线", "已登录 Windows 电脑")
         AddEmojiFeature.ID -> listOf("图片保存为表情", "保存为表情", "图片转表情", "自定义表情", "朋友圈表情", "添加到表情")
         VoicePreviewFeature.ID -> listOf("语音消息预览", "预览语音", "播放语音", "语音时长", "长按语音")
-        VoicePanelFeature.ID -> listOf("语音面板", "语音包", "长按语音键", "录制语音", "试听", "收藏语音", "音频裁剪", "文本转语音")
+        VoicePanelFeature.ID -> listOf(
+            "语音面板", "语音包", "长按语音键", "录制语音", "试听", "收藏语音", "文本转语音",
+            "音频裁剪", "裁剪语音", "在线裁剪", "裁剪与调音"
+        )
         FakeMiniProgramBaseLibFeature.ID -> listOf("兼容低版本小程序", "伪装小程序宿主版本", "阻止小程序升级跳转", "微信版本较低", "官方升级页")
         SkipMiniProgramVideoAdsFeature.ID -> listOf("跳过小程序视频广告", "小程序广告", "视频广告")
         SkipGlobalMiniProgramSplashAdsFeature.ID -> listOf("跳过全局小程序开屏广告", "小程序开屏广告", "启动广告", "全局广告")
         FakeLocationFeature.ID -> listOf("虚拟定位", "模拟定位", "小程序定位", "微信地图", "地图选点", "搜索地点", "经纬度", "GPS")
-        GameEmojiFeature.ID -> listOf("指定骰子猜拳", "自定义骰子", "骰子点数", "猜拳结果", "剪刀", "石头", "布", "发送时选择")
+        GameEmojiFeature.ID -> listOf(
+            "指定骰子猜拳", "自定义骰子", "骰子点数", "猜拳结果", "剪刀", "石头", "布",
+            "发送时选择", "使用固定结果", "点按选择", "长按选择", "点按随机", "长按骰子", "长按猜拳"
+        )
         VoiceForwardFeature.ID -> listOf("语音转发", "语音保存", "合并语音", "合并MP3", "转发弹窗", "好友列表", "群聊列表", "语音列表", "批量转发")
         ScheduledTaskFeature.ID -> listOf("定时任务", "定时发送", "群发任务", "计划发送", "循环发送", "每日发送", "每周发送", "朋友圈", "图文", "视文")
         AutoRedPacketFeature.ID -> listOf(
@@ -5536,6 +5542,9 @@ internal fun EditMessageMiuixPage(
     onBack: () -> Unit
 ) {
     val sp = remember { HchatStorage.preferences(context, EditMessageSettings.PREFS_NAME) }
+    var enabled by remember(sp) {
+        mutableStateOf(sp.getBoolean(EditMessageSettings.KEY_ENABLE, EditMessageSettings.DEFAULT_ENABLE))
+    }
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
 

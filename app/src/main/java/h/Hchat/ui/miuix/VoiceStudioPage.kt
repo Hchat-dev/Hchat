@@ -76,6 +76,10 @@ internal fun VoiceStudioPage(
     DisposableEffect(session) { onDispose { session.close() } }
     val active = rememberStudioActive(activity, session::stopRecording)
     val enabled = active && !busy && session.processing.isEmpty()
+    val trimSource = session.trimSource
+    val page = if (trimSource != null) VoiceStudioMode.TRIM else mode
+    val back = if (trimSource != null) session::returnToSource else onBack
+    RegisterSettingsBackHandler(if (trimSource != null && !busy) back else null)
     val result = if (mode == VoiceStudioMode.PREVIEW && input != null) {
         VoiceStudioSession.Result(input, inputName)
     } else session.result
@@ -86,19 +90,20 @@ internal fun VoiceStudioPage(
             Text(
                 text = "返回",
                 color = MiuixTheme.colorScheme.primary,
-                modifier = Modifier.align(Alignment.CenterStart).clickable(enabled = !busy, onClick = onBack)
+                modifier = Modifier.align(Alignment.CenterStart).clickable(enabled = !busy, onClick = back)
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             )
-            Text(mode.title, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+            Text(page.title, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
         }
         Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
             if (session.error.isNotBlank()) StudioHint(session.error)
             if (session.processing.isNotBlank() && session.recordingSince == 0L) StudioHint(session.processing)
-            when (mode) {
-                VoiceStudioMode.RECORD -> RecordControls(activity, session, enabled)
-                VoiceStudioMode.TTS -> TextVoiceControls(activity, session, enabled, initialText)
-                VoiceStudioMode.TRIM -> TrimControls(input, session, enabled)
-                VoiceStudioMode.PREVIEW -> Unit
+            if (mode == VoiceStudioMode.TTS) {
+                TextVoiceControls(activity, session, enabled, initialText)
+            }
+            if (page == VoiceStudioMode.RECORD) RecordControls(activity, session, enabled)
+            if (page == VoiceStudioMode.TRIM) {
+                TrimControls(trimSource?.file ?: input, session, enabled)
             }
             if (result != null) {
                 AudioTransformPreviewEditor(
@@ -129,9 +134,10 @@ internal fun VoiceStudioPage(
                     )
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    if (mode == VoiceStudioMode.PREVIEW) {
+                    if (page != VoiceStudioMode.TRIM) {
+                        val edit = if (mode == VoiceStudioMode.PREVIEW) onTrim else session::editResult
                         Text("裁剪与调音", color = MiuixTheme.colorScheme.primary,
-                            modifier = Modifier.clickable(enabled = enabled, onClick = onTrim).padding(12.dp))
+                            modifier = Modifier.clickable(enabled = enabled, onClick = edit).padding(12.dp))
                     }
                     Text("保存到本地", color = MiuixTheme.colorScheme.primary,
                         modifier = Modifier.clickable(enabled = enabled) { onExport(result.file, result.title) }.padding(12.dp))
@@ -228,6 +234,8 @@ private fun TextVoiceControls(activity: Activity, session: VoiceStudioSession, e
     var ttsVoice by remember {
         mutableStateOf(TextVoiceSettings.preferences(activity).getString(TextVoiceSettings.KEY_TTS_VOICE, "").orEmpty())
     }
+    // 保留当前文字、音色和语速，退出裁剪后仍可修改合成参数。
+    if (session.trimSource != null) return
     if (session.result != null) {
         StudioAction("修改文字和音色", enabled, session::reset)
         return

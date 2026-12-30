@@ -958,12 +958,15 @@ object VoiceForwardMiuixDialog {
         }
     }
 
+    @JvmOverloads
     fun showDateTimeInput(
         activity: Activity,
         title: String,
         initialTimeMillis: Long,
         onConfirm: (Long) -> Unit,
-        onDismiss: () -> Unit
+        onDismiss: () -> Unit,
+        onRestore: (() -> Unit)? = null,
+        limitToIntSeconds: Boolean = true
     ): DialogHandle {
         return show(activity, onDismiss) { close ->
             WindowDialog(
@@ -983,13 +986,13 @@ object VoiceForwardMiuixDialog {
                     var hour by remember(initial) { mutableStateOf(initial.get(Calendar.HOUR_OF_DAY).toString()) }
                     var minute by remember(initial) { mutableStateOf(initial.get(Calendar.MINUTE).toString()) }
                     var second by remember(initial) { mutableStateOf(initial.get(Calendar.SECOND).toString()) }
-                    val pickedTime = resolveDateTimeMillis(year, month, day, hour, minute, second)
+                    val pickedTime = resolveDateTimeMillis(year, month, day, hour, minute, second, limitToIntSeconds)
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            DateTimeNumberField("年", year, 4, 2038, Modifier.weight(1f)) { year = it }
+                            DateTimeNumberField("年", year, 4, if (limitToIntSeconds) 2038 else 9999, Modifier.weight(1f)) { year = it }
                             DateTimeNumberField("月", month, 2, 12, Modifier.weight(1f)) { month = it }
                             DateTimeNumberField("日", day, 2, 31, Modifier.weight(1f)) { day = it }
                         }
@@ -1032,6 +1035,16 @@ object VoiceForwardMiuixDialog {
                                 onClick = close,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (onRestore != null) {
+                                DialogActionButton(
+                                    text = "恢复",
+                                    onClick = {
+                                        close()
+                                        postAfterDialogClose(activity, onRestore)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                             DialogActionButton(
                                 text = "确定",
                                 onClick = {
@@ -1100,9 +1113,10 @@ object VoiceForwardMiuixDialog {
         day: String,
         hour: String,
         minute: String,
-        second: String
+        second: String,
+        limitToIntSeconds: Boolean
     ): Long? {
-        val yearValue = year.toIntOrNull()?.takeIf { it in 1970..2038 } ?: return null
+        val yearValue = year.toIntOrNull()?.takeIf { it in 1970..9999 } ?: return null
         val monthValue = month.toIntOrNull()?.takeIf { it in 1..12 } ?: return null
         val dayValue = day.toIntOrNull()?.takeIf { it in 1..31 } ?: return null
         val hourValue = hour.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
@@ -1114,7 +1128,10 @@ object VoiceForwardMiuixDialog {
                 clear()
                 set(yearValue, monthValue - 1, dayValue, hourValue, minuteValue, secondValue)
             }.timeInMillis
-        }.getOrNull()?.takeIf { it / 1000L in 1L..Int.MAX_VALUE.toLong() }
+        }.getOrNull()?.takeIf {
+            // 朋友圈时间使用 Int 秒，聊天时间标签在本机按 Long 毫秒保存。
+            if (limitToIntSeconds) it / 1000L in 1L..Int.MAX_VALUE.toLong() else it > 0L
+        }
     }
 
     fun showForwardMode(

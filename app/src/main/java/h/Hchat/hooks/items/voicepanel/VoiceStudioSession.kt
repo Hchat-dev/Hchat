@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -33,6 +34,9 @@ internal class VoiceStudioSession(
 
     var result by mutableStateOf<Result?>(null)
         private set
+    // 本页生成的原件归会话所有，重裁时只替换片段。外部传入的音频由面板管理。
+    var trimSource by mutableStateOf<Result?>(null)
+        private set
     var error by mutableStateOf("")
         private set
     var processing by mutableStateOf("")
@@ -45,6 +49,7 @@ internal class VoiceStudioSession(
     @Volatile private var tts: AndroidTtsFileSynthesizer? = null
     private var job: Job? = null
     private val closed = AtomicBoolean(false)
+    private val trimCancelled = AtomicBoolean(false)
 
     fun synthesize(text: String, engine: String, voice: String, rate: Float) {
         val useTts = TextVoiceSettings.isTtsEngine(engine)
@@ -69,7 +74,26 @@ internal class VoiceStudioSession(
         }
     }
 
+    fun editResult() {
+        if (trimSource != null || processing.isNotEmpty()) return
+        trimSource = result ?: return
+        result = null
+        error = ""
+    }
+
+    fun returnToSource() {
+        val source = trimSource ?: return
+        trimCancelled.set(true)
+        job?.cancel()
+        reset()
+        result = source
+        trimSource = null
+    }
+
     fun trim(source: File, start: Long, end: Long, adjustments: VoiceAdjustments) {
+        if (closed.get() || processing.isNotEmpty()) return
+        trimCancelled.set(false)
+        // 片段不代表完整的合成文字，发送它时应保留聊天草稿。
         produce("正在裁剪", ".silk", "裁剪片段") { output ->
             AudioTransformSegmenter.prepare(
                 bridge = AudioTransformBridge(),
@@ -79,8 +103,8 @@ internal class VoiceStudioSession(
                 durationSeconds = (end - start) / 1000L + 1L,
                 startMillis = start,
                 endMillis = end,
-                cancelled = closed,
-                editPcm = if (adjustments.enabled) { pcm, rate -> adjustments.apply(pcm, rate, closed) } else null,
+                cancelled = trimCancelled,
+                editPcm = if (adjustments.enabled) { pcm, rate -> adjustments.apply(pcm, rate, trimCancelled) } else null,
                 onProgress = {}
             ).use { batch ->
                 val segment = batch.segments.single().file
@@ -136,7 +160,8 @@ internal class VoiceStudioSession(
         if (closed.get() || processing.isNotEmpty()) return
         error = ""
         processing = status
-        job = scope.launch {
+        // 立即进入 try/finally，避免生成后立刻返回时 processing 一直未复位。
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var temporary: File? = null
             try {
                 val output = withContext(Dispatchers.IO) {
@@ -152,6 +177,7 @@ internal class VoiceStudioSession(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
+                ensureActive()
                 if (!closed.get()) {
                     HLog.e("[Hchat:VoiceStudio] $status 失败", failure)
                     error = if (stopSignal != null) {
@@ -177,9 +203,12 @@ internal class VoiceStudioSession(
 
     fun close() {
         closed.set(true)
+        trimCancelled.set(true)
         job?.cancel()
         online?.cancelAll()
         tts?.cancelAll()
         reset()
+        trimSource?.file?.delete()
+        trimSource = null
     }
 }

@@ -71,6 +71,7 @@ internal class VoiceBrowserState(val prefs: SharedPreferences, account: String, 
     var packId by mutableStateOf(if (rememberTab) prefs.getString(lastPackKey, null) else null)
         private set
     var search by mutableStateOf("")
+    var choosingTrim by mutableStateOf(false)
     var selecting by mutableStateOf(false)
     var selected by mutableStateOf(emptyList<VoiceClip>())
     val direct = prefs.getBoolean(Settings.DIRECT, false)
@@ -109,7 +110,8 @@ internal fun VoiceBrowser(
     draft: String?,
     playback: VoicePlayback,
     onSend: (VoiceClip) -> Unit,
-    onFavorite: (WeChatFavoriteItem, Boolean) -> Unit,
+    onTrim: (VoiceClip) -> Unit,
+    onFavorite: (WeChatFavoriteItem, FavoriteVoiceAction) -> Unit,
     onTool: (VoiceTool) -> Unit,
     onManage: (String?, String?) -> Unit,
     onSave: (VoiceClip) -> Unit,
@@ -132,6 +134,8 @@ internal fun VoiceBrowser(
     var layout by remember(key) { mutableStateOf(key?.let { state.prefs.getString(it, null) } ?: state.layout) }
     val scope = rememberCoroutineScope()
     val selecting = state.selecting
+    val choosingTrim = state.choosingTrim
+    val onAction = if (choosingTrim) onTrim else onSend
     val colors = MiuixTheme.colorScheme
     Column(Modifier.fillMaxSize()) {
         if (selecting) {
@@ -158,7 +162,7 @@ internal fun VoiceBrowser(
                         state.prefs.edit().putString(key, layout).apply()
                     }
                 }
-                VoiceIcon(NavIcons.Settings, "管理语音包") { onManage(null, null) }
+                if (!choosingTrim) VoiceIcon(NavIcons.Settings, "管理语音包") { onManage(null, null) }
             }
         }
         if (tab == 2) {
@@ -178,7 +182,7 @@ internal fun VoiceBrowser(
                                             playback.stop()
                                             scope.launch { tabs.listState.scrollToItem(0) }
                                         }
-                                    }, onEdit = { onManage(option.id, null) })
+                                    }, onEdit = { if (!choosingTrim) onManage(option.id, null) })
                             }
                         }
                     }
@@ -194,6 +198,7 @@ internal fun VoiceBrowser(
                     when (tab) {
                         0 -> Hint(if (state.prefs.getBoolean(Settings.RECENT_ENABLED, true)) "暂无最近发送的语音" else "最近使用记录已关闭")
                         1 -> if (state.search.isNotBlank()) Hint("未找到语音")
+                            else if (choosingTrim) Hint("当前语音包为空")
                             else if (!selecting) PanelAction("管理语音包与批量导入") { onManage(pack?.id, null) }
                         else -> Hint("选择文件后可试听、裁剪或存入语音包")
                     }
@@ -203,7 +208,7 @@ internal fun VoiceBrowser(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             row.forEach { clip ->
                                 VoiceCell(clip, state, playback, Modifier.weight(1f), grid = true, compact = false,
-                                    onSend = { onSend(clip) }, onLongClick = { state.select(clip) })
+                                    onAction = { onAction(clip) }, onLongClick = { state.select(clip) })
                             }
                             repeat(state.columns - row.size) { Spacer(Modifier.weight(1f)) }
                         }
@@ -211,7 +216,7 @@ internal fun VoiceBrowser(
                 } else {
                     items(clips, key = { it.id }) { clip ->
                         VoiceCell(clip, state, playback, Modifier.fillMaxWidth(), grid = false,
-                            compact = layout == "compact", onSend = { onSend(clip) },
+                            compact = layout == "compact", onAction = { onAction(clip) },
                             onLongClick = { if (tab == 1) state.select(clip) else onSave(clip) })
                     }
                 }
@@ -221,8 +226,13 @@ internal fun VoiceBrowser(
         if (selecting) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 val single = state.selected.singleOrNull()
-                if (single != null) PanelAction("编辑") { onManage(pack?.id, single.id) }
-                if (state.selected.isNotEmpty()) PanelAction("按所选顺序发送或合并", onBatch)
+                if (single != null) {
+                    PanelAction("编辑") { onManage(pack?.id, single.id) }
+                    PanelAction("裁剪") { onTrim(single) }
+                    PanelAction("确认发送", onBatch)
+                } else if (state.selected.isNotEmpty()) {
+                    PanelAction("按所选顺序发送或合并", onBatch)
+                }
             }
         } else {
             if (current != null) {
@@ -233,13 +243,16 @@ internal fun VoiceBrowser(
                         if (state.showWave) VoiceClipWaveform(current, playback.progress,
                             Modifier.fillMaxWidth().height(24.dp), playback::seek)
                     }
-                    if (tab == 0) VoiceIcon(NavIcons.Delete, "从最近使用移除") { onRemove(current) }
-                    if (tab != 1) VoiceIcon(NavIcons.Add, "存入语音包") { onSave(current) }
-                    else VoiceIcon(NavIcons.Edit, "编辑语音") { onManage(pack?.id, current.id) }
-                    VoiceIcon(NavIcons.Send, "发送语音") { onSend(current) }
+                    PanelAction("裁剪") { onTrim(current) }
+                    if (!choosingTrim) {
+                        if (tab == 0) VoiceIcon(NavIcons.Delete, "从最近使用移除") { onRemove(current) }
+                        if (tab != 1) VoiceIcon(NavIcons.Add, "存入语音包") { onSave(current) }
+                        else VoiceIcon(NavIcons.Edit, "编辑语音") { onManage(pack?.id, current.id) }
+                        VoiceIcon(NavIcons.Send, "发送语音") { onSend(current) }
+                    }
                     VoiceIcon(NavIcons.Close, "关闭试听", onClick = playback::stop)
                 }
-            } else if (!draft.isNullOrBlank() && VoiceTool.TTS in state.tools) {
+            } else if (!choosingTrim && !draft.isNullOrBlank() && VoiceTool.TTS in state.tools) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                     .background(colors.primary.copy(alpha = 0.08f)).clickable { onTool(VoiceTool.TTS) }
                     .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -248,7 +261,13 @@ internal fun VoiceBrowser(
                     Text("草稿转语音", color = colors.primary, fontSize = 13.sp)
                 }
             }
-            VoiceToolbar(state, onTool)
+            if (choosingTrim) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("点选要裁剪的语音", Modifier.weight(1f), fontSize = 14.sp)
+                    if (tab != 3) PanelAction("本地文件") { onTool(VoiceTool.IMPORT) }
+                    PanelAction("取消") { state.choosingTrim = false }
+                }
+            } else VoiceToolbar(state, onTool)
         }
     }
 }
@@ -295,22 +314,23 @@ private fun VoiceCell(
     modifier: Modifier,
     grid: Boolean,
     compact: Boolean,
-    onSend: () -> Unit,
+    onAction: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val active = playback.active?.id == clip.id
     val colors = MiuixTheme.colorScheme
     val selecting = state.selecting
+    val choosingTrim = state.choosingTrim
     val index = if (selecting) state.selected.indexOfFirst { it.id == clip.id } else -1
     val highlight = if (selecting) index >= 0 else active
     val surface = if (highlight) colors.primary.copy(alpha = 0.14f) else colors.onSurface.copy(alpha = 0.045f)
     val shape = RoundedCornerShape(14.dp)
     val tile = modifier.clip(shape).background(surface).combinedClickable(
-        onLongClick = onLongClick,
+        onLongClick = if (choosingTrim) null else onLongClick,
         onClick = {
             when {
                 selecting -> state.select(clip)
-                state.direct -> onSend()
+                choosingTrim || state.direct -> onAction()
                 else -> playback.toggle(clip)
             }
         })
@@ -330,7 +350,7 @@ private fun VoiceCell(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically) {
                 controls()
-                if (!selecting) VoiceIcon(NavIcons.Send, "发送" + clip.name, 34, onSend)
+                if (!selecting) VoiceActionIcon(choosingTrim, clip.name, 34, onAction)
             }
             name(Modifier.padding(horizontal = 6.dp))
             if (state.showTime) Time(clip.durationMs)
@@ -347,9 +367,15 @@ private fun VoiceCell(
                 }
             }
             if (state.showTime) Time(clip.durationMs)
-            if (!selecting) VoiceIcon(NavIcons.Send, "发送" + clip.name, onClick = onSend)
+            if (!selecting) VoiceActionIcon(choosingTrim, clip.name, onClick = onAction)
         }
     }
+}
+
+@Composable
+private fun VoiceActionIcon(trim: Boolean, name: String, size: Int = 40, onClick: () -> Unit) {
+    if (trim) VoiceIcon(MiuixIcons.Cut, "裁剪$name", size, onClick)
+    else VoiceIcon(NavIcons.Send, "发送$name", size, onClick)
 }
 
 @Composable
@@ -387,7 +413,7 @@ private fun FavoriteVoices(
     state: VoiceBrowserState,
     playback: VoicePlayback,
     modifier: Modifier,
-    onUse: (WeChatFavoriteItem, Boolean) -> Unit
+    onUse: (WeChatFavoriteItem, FavoriteVoiceAction) -> Unit
 ) {
     var loading by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf(false) }
@@ -426,22 +452,25 @@ private fun FavoriteVoices(
             loading = false
         }
     }
+    val choosingTrim = state.choosingTrim
+    val action = if (choosingTrim) FavoriteVoiceAction.TRIM else FavoriteVoiceAction.SEND
+    val tapAction = if (choosingTrim || state.direct) action else FavoriteVoiceAction.PLAY
     LazyColumn(modifier.fillMaxWidth(), state = state.tabs.listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(state.favorites, key = { it.localId }) { item ->
             val current = playback.active?.takeIf { it.id == item.localId.toString() }
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                 .background(MiuixTheme.colorScheme.primary.copy(alpha = if (current != null) 0.12f else 0.035f))
-                .clickable { onUse(item, state.direct) }.padding(vertical = 5.dp),
+                .clickable { onUse(item, tapAction) }.padding(vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 PlayIcon(current != null && playback.playing) {
-                    if (current != null) playback.toggle(current) else onUse(item, false)
+                    if (current != null) playback.toggle(current) else onUse(item, FavoriteVoiceAction.PLAY)
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                     Text(item.displayTitle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(remember(item) { item.displaySummary() }, fontSize = 12.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                VoiceIcon(NavIcons.Send, "发送收藏语音") { onUse(item, true) }
+                VoiceActionIcon(choosingTrim, "收藏语音") { onUse(item, action) }
             }
         }
         item {

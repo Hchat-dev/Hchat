@@ -56,7 +56,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private data class Studio(val mode: VoiceStudioMode, val input: File? = null, val name: String = "")
 private data class Manage(val packId: String?, val clipId: String?)
 private data class Save(val file: File, val title: String)
-private data class FavoriteRequest(val item: WeChatFavoriteItem, val submit: Boolean)
+
+internal enum class FavoriteVoiceAction(val retryLabel: String) {
+    PLAY("重试试听"), TRIM("重试裁剪"), SEND("重试发送")
+}
+
+private data class FavoriteRequest(val item: WeChatFavoriteItem, val action: FavoriteVoiceAction)
 
 @Composable
 internal fun VoicePanel(
@@ -126,11 +131,19 @@ internal fun VoicePanel(
         snapshot = withContext(Dispatchers.IO) { library.snapshot() }
     }
 
+    fun trimClip(clip: VoiceClip) {
+        if (!ready()) return close()
+        playback.stop()
+        state.clearSelection()
+        state.choosingTrim = false
+        studio = Studio(VoiceStudioMode.TRIM, clip.file, clip.name)
+    }
+
     fun preview(clip: VoiceClip, trim: Boolean = false) {
         local?.file?.delete()
         local = clip
         if (source == null) state.tabs.selectedIndex = 3
-        studio = Studio(if (trim) VoiceStudioMode.TRIM else VoiceStudioMode.PREVIEW, clip.file, clip.name)
+        if (trim) trimClip(clip) else studio = Studio(VoiceStudioMode.PREVIEW, clip.file, clip.name)
     }
 
     fun finishSending(count: Int, historyFailed: Boolean) {
@@ -198,8 +211,8 @@ internal fun VoicePanel(
         }
     }
 
-    fun useFavorite(item: WeChatFavoriteItem, submit: Boolean) {
-        runTask("读取收藏语音", submit) {
+    fun useFavorite(item: WeChatFavoriteItem, action: FavoriteVoiceAction) {
+        runTask("读取收藏语音", submit = action == FavoriteVoiceAction.SEND) {
             val clip = try {
                 withContext(Dispatchers.IO) {
                     val file = WeChatApis.media()?.favorites()?.voiceFile(item.localId) { seconds ->
@@ -210,17 +223,22 @@ internal fun VoicePanel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                retry = FavoriteRequest(item, submit)
+                retry = FavoriteRequest(item, action)
                 throw error
             }
-            if (submit) {
-                pending = "发送收藏语音"
-                sendOne(clip.file, clip.name)
-            } else if (ready() && panel.hasWindowFocus()) playback.toggle(clip)
+            when (action) {
+                FavoriteVoiceAction.PLAY -> if (ready() && panel.hasWindowFocus()) playback.toggle(clip)
+                FavoriteVoiceAction.TRIM -> trimClip(clip)
+                FavoriteVoiceAction.SEND -> {
+                    pending = "发送收藏语音"
+                    sendOne(clip.file, clip.name)
+                }
+            }
         }
     }
 
-    fun importDocument(video: Boolean = false, trim: Boolean = false) {
+    fun importDocument(video: Boolean = false) {
+        val trim = state.choosingTrim
         runTask(if (video) "提取视频音轨" else "读取本地音频") {
             val uri = pickVoiceDocuments(activity, if (video) "video/*" else "*/*").firstOrNull() ?: return@runTask
             preview(media.importDocument(uri, video), trim)
@@ -228,14 +246,15 @@ internal fun VoicePanel(
     }
 
     fun tool(selected: VoiceTool) {
-        val current = playback.active
-        playback.stop()
+        if (selected == VoiceTool.RECORD || selected == VoiceTool.TTS) playback.stop()
         when (selected) {
             VoiceTool.RECORD -> studio = Studio(VoiceStudioMode.RECORD)
             VoiceTool.TTS -> studio = Studio(VoiceStudioMode.TTS)
             VoiceTool.IMPORT -> importDocument()
-            VoiceTool.TRIM -> if (current == null) importDocument(trim = true)
-                else studio = Studio(VoiceStudioMode.TRIM, current.file, current.name)
+            VoiceTool.TRIM -> {
+                val current = playback.active
+                if (current == null) state.choosingTrim = true else trimClip(current)
+            }
         }
     }
 
@@ -276,6 +295,7 @@ internal fun VoicePanel(
             studio != null -> studio = null
             batch -> batch = false
             state.selecting -> state.clearSelection()
+            state.choosingTrim -> state.choosingTrim = false
             else -> close()
         }
     }
@@ -312,7 +332,7 @@ internal fun VoicePanel(
             }
             saving == null && source == null -> VoiceBrowser(state, snapshot, local, originalDraft?.text, playback,
                 onSend = { clip -> runTask("发送语音", submit = true) { sendOne(clip.file, clip.name) } },
-                onFavorite = ::useFavorite, onTool = ::tool,
+                onTrim = ::trimClip, onFavorite = ::useFavorite, onTool = ::tool,
                 onManage = { pack, clip ->
                     playback.stop()
                     state.clearSelection()
@@ -350,8 +370,8 @@ internal fun VoicePanel(
                     Text(if (busy) "$pending…" else "收藏语音读取失败", color = MiuixTheme.colorScheme.onSurface)
                     Row {
                         PanelAction("取消", ::back)
-                        if (!busy && failed != null) PanelAction(if (failed.submit) "重试发送" else "重试试听") {
-                            useFavorite(failed.item, failed.submit)
+                        if (!busy && failed != null) PanelAction(failed.action.retryLabel) {
+                            useFavorite(failed.item, failed.action)
                         }
                     }
                 }
