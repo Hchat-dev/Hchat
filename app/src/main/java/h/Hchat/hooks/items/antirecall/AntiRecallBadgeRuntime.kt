@@ -128,7 +128,7 @@ internal object AntiRecallBadgeRuntime {
         val holder = args.getOrNull(0)?.takeIf { findRootView(it) != null }
             ?: args.firstOrNull { it != null && findRootView(it) != null }
             ?: return
-        val row = findRootView(holder) ?: return
+        val row = messageRowRoot(findRootView(holder) ?: return)
         val bound = resolveNativeMessage(args.getOrNull(1))
             ?: resolveMessageFromAdapter(param.thisObject, args)
         if (bound == null) {
@@ -269,6 +269,7 @@ internal object AntiRecallBadgeRuntime {
 
     private fun findMessageContent(row: View, holderHint: Any?): View? {
         val holder = holderHint ?: row.tag
+        var mainContainer: View? = null
         if (holder != null) {
             val method = holderMainContainerCache[holder.javaClass] ?: run {
                 val found = declaredMethodsRecursive(holder.javaClass).firstOrNull {
@@ -279,23 +280,93 @@ internal object AntiRecallBadgeRuntime {
                 found
             }
             if (method != null) {
-                val main = runCatching { KavaReflector.invoke(method, holder) as? View }.getOrNull()
-                if (main != null && main.visibility != View.GONE) return main
+                mainContainer = runCatching { KavaReflector.invoke(method, holder) as? View }.getOrNull()
             }
         }
-        return findTaggedBubble(row)
+        // Mvvm 8.0.81 的 getMainContainerView 可能是整行宽度的点击区域，直接当锚点会把小字推到行尾。
+        // 只有它确实比整行窄时才优先使用；否则先找 ItemDataTag 气泡视图或 holder 里的消息内容字段。
+        mainContainer?.takeIf { it.visibility != View.GONE && isViewWithinRow(it, row) }?.let { main ->
+            if (row.width > 0 && main.width in 1 until (row.width * 0.9f).toInt()) return main
+        }
+        findTaggedBubble(row)?.let { return it }
+        if (holder != null) holderBubbleCandidate(holder, row)?.let { return it }
+        mainContainer?.takeIf { it.visibility != View.GONE && isViewWithinRow(it, row) }?.let { return it }
+        return null
     }
 
-    private fun findTaggedBubble(view: View): View? {
-        val tag = view.tag
-        if (view.visibility == View.VISIBLE && tag != null &&
-            tag.javaClass.name.startsWith("com.tencent.mm.ui.chatting.viewitems")) return view
-        if (view is ViewGroup) {
-            for (index in 0 until view.childCount) {
-                findTaggedBubble(view.getChildAt(index))?.let { return it }
+    private fun findTaggedBubble(root: View): View? {
+        val candidates = ArrayList<View>()
+        fun collect(view: View) {
+            if (view.visibility != View.VISIBLE) return
+            val tag = view.tag
+            if (tag != null && tag.javaClass.name.startsWith("com.tencent.mm.ui.chatting.viewitems")) {
+                candidates.add(view)
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) collect(view.getChildAt(index))
             }
         }
-        return null
+        collect(root)
+        return candidates.maxByOrNull { view ->
+            if (view.width > 0 && view.height > 0) view.width.toLong() * view.height else 0L
+        }
+    }
+
+    private fun holderBubbleCandidate(holder: Any, row: View): View? {
+        var best: View? = null
+        var bestScore = 0
+        for (field in fieldsRecursive(holder.javaClass)) {
+            if (field.name.lowercase().let {
+                    it == "timetv" || it == "avatariv" || it == "usertv" || it == "clickarea" ||
+                        it.contains("time") || it.contains("avatar") || it.contains("click") ||
+                        it.contains("check") || it.contains("mask")
+                }) continue
+            if (!View::class.java.isAssignableFrom(field.type)) continue
+            val view = KavaReflector.readField(field, holder) as? View ?: continue
+            if (view === row || view.visibility == View.GONE || !isViewWithinRow(view, row)) continue
+            val score = bubbleViewScore(view)
+            if (score > bestScore) {
+                bestScore = score
+                best = view
+            }
+        }
+        return best
+    }
+
+    private fun bubbleViewScore(view: View): Int {
+        val width = view.width.takeIf { it > 0 } ?: view.measuredWidth
+        val height = view.height.takeIf { it > 0 } ?: view.measuredHeight
+        var score = width.coerceAtMost(dp(view.context, 420f)) + height.coerceAtMost(dp(view.context, 420f))
+        if (view is TextView) score += 80
+        if (view is ViewGroup) score += view.childCount.coerceAtMost(8) * 20
+        val params = view.layoutParams
+        if (params?.width == ViewGroup.LayoutParams.WRAP_CONTENT ||
+            params?.width == ViewGroup.LayoutParams.MATCH_PARENT) score += 40
+        if (view.contentDescription?.toString().orEmpty().contains("avatar", ignoreCase = true)) score -= 600
+        if (width in 1..dp(view.context, 72f) && height in 1..dp(view.context, 72f)) score -= 500
+        return score
+    }
+
+    private fun isViewWithinRow(view: View, row: View): Boolean {
+        var current: View? = view
+        repeat(16) {
+            if (current === row) return true
+            current = current?.parent as? View
+        }
+        return false
+    }
+
+    private fun messageRowRoot(view: View): View {
+        var current = view
+        repeat(10) {
+            val parent = current.parent as? ViewGroup ?: return view
+            val name = parent.javaClass.name
+            if (name.contains("RecyclerView") || name.contains("ListView") || name.contains("ScrollView")) {
+                return current
+            }
+            current = parent
+        }
+        return view
     }
 
     private fun findRootView(holder: Any): View? {
