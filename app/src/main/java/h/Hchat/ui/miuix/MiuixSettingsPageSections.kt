@@ -15,6 +15,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.media.RingtoneManager
 import android.media.ThumbnailUtils
 import android.os.Build
@@ -9419,6 +9420,7 @@ internal fun AudioTransformPreviewEditor(
     clipStartMillis: Long,
     clipEndMillis: Long,
     enabled: Boolean,
+    previewSpeed: Float? = null,
     onRangeChange: (String, Long, Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -9571,7 +9573,31 @@ internal fun AudioTransformPreviewEditor(
         }
     }
 
-    LaunchedEffect(enabled, player, playing, prepared, clipEnabled, clipStartMillis, clipEndMillis) {
+    fun playPreview(media: MediaPlayer) {
+        runCatching {
+            if (previewSpeed == null) {
+                media.start()
+            } else {
+                // 已准备的播放器设置非零速度就会开始播放。音调随速度变化，与生成片段一致。
+                media.playbackParams = PlaybackParams().setSpeed(previewSpeed).setPitch(previewSpeed)
+            }
+            playerError = ""
+            playing = true
+        }.onFailure { error ->
+            runCatching { media.pause() }
+            playing = false
+            playerError = if (previewSpeed == null) "当前音频无法试听" else "当前速度无法试听"
+            h.Hchat.utils.HLog.e("[Hchat:AudioTransform] 试听失败 speed=$previewSpeed", error)
+        }
+    }
+
+    LaunchedEffect(previewSpeed) {
+        if (previewSpeed == null || !enabled || !prepared || !playing) return@LaunchedEffect
+        val media = player ?: return@LaunchedEffect
+        if (runCatching { media.isPlaying }.getOrDefault(false)) playPreview(media)
+    }
+
+    LaunchedEffect(enabled, player, playing, prepared, clipEnabled, clipStartMillis, clipEndMillis, previewSpeed) {
         val media = player
         if (!enabled && media != null && playing) {
             runCatching { media.pause() }
@@ -9601,7 +9627,8 @@ internal fun AudioTransformPreviewEditor(
                 break
             }
             positionMillis = current
-            delay(80L)
+            val remainingMillis = (end - current) / (previewSpeed ?: 1f)
+            delay(remainingMillis.toLong().coerceIn(16L, 80L))
         }
     }
 
@@ -9633,6 +9660,7 @@ internal fun AudioTransformPreviewEditor(
         playerError.isNotBlank() -> playerError
         !enabled -> "处理中"
         !prepared -> "正在加载"
+        playing && previewSpeed != null -> "播放中 · ${formatVoiceSpeed(previewSpeed)}"
         playing -> "播放中"
         else -> "可试听"
     }
@@ -9668,13 +9696,7 @@ internal fun AudioTransformPreviewEditor(
                         if (positionMillis < start || positionMillis >= end) {
                             seekTo(start)
                         }
-                        runCatching {
-                            media.start()
-                            playing = true
-                        }.onFailure {
-                            playerError = "当前音频无法试听"
-                            playing = false
-                        }
+                        playPreview(media)
                     }
                 },
             contentAlignment = Alignment.Center

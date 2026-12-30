@@ -553,6 +553,7 @@ private fun TrimControls(input: File?, session: VoiceStudioSession, enabled: Boo
             clipStartMillis = start,
             clipEndMillis = end,
             enabled = enabled,
+            previewSpeed = adjustments.speed,
             onRangeChange = { _, from, to ->
                 start = from
                 end = to

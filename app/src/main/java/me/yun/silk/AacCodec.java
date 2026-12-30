@@ -1182,11 +1182,30 @@ public class AacCodec {
         return decodeAacFile(m4aPath, pcmPath, callback);
     }
 
+    // 部分带 ID3 标签的 MP3 会返回极大的正数。先验证范围，避免转换为 int 时溢出。
+    public static int getDurationCompat(String filePath, SilkCodec codec, boolean requireAudio) {
+        try {
+            long duration = codec.getDuration(filePath);
+            if (duration > 0 && duration <= Integer.MAX_VALUE) return (int) duration;
+        } catch (RuntimeException | LinkageError ignored) {
+            // 原生库不可用时继续用 Android 读取容器元数据。
+        }
+        long duration = getDuration(filePath, requireAudio);
+        return duration > 0 && duration <= Integer.MAX_VALUE ? (int) duration : 0;
+    }
+
     public static long getDuration(String filePath) {
+        return getDuration(filePath, false);
+    }
+
+    private static long getDuration(String filePath, boolean requireAudio) {
         MediaMetadataRetriever retriever = null;
         try {
             retriever = new MediaMetadataRetriever();
             retriever.setDataSource(filePath);
+            if (requireAudio && retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == null) {
+                return 0;
+            }
             String durationStr = retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_DURATION);
             if (durationStr != null) {

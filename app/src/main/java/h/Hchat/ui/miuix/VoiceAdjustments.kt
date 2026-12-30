@@ -13,7 +13,7 @@ internal fun VoiceAdjustmentControls(value: VoiceAdjustments, enabled: Boolean, 
     PopupChoiceRow(
         title = "速度（随速变调）",
         summary = "调快或调慢时音调会同步改变",
-        options = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { PopupChoice(formatSpeed(it), it.toString()) },
+        options = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { PopupChoice(formatVoiceSpeed(it), it.toString()) },
         currentValue = speed.toString(),
         onValueChanged = { it.toFloatOrNull()?.let { v -> onChange(value.copy(speed = v)) } },
         enabled = enabled
@@ -51,7 +51,7 @@ internal fun VoiceAdjustmentControls(value: VoiceAdjustments, enabled: Boolean, 
     )
 }
 
-private fun formatSpeed(value: Float): String =
+internal fun formatVoiceSpeed(value: Float): String =
     String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.') + "x"
 private fun formatDb(value: Float): String {
     if (value == 0f) return "0 dB"

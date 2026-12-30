@@ -3,7 +3,6 @@ package h.Hchat.hooks.items.voicepanel
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.media.AudioTransformBridge
@@ -87,20 +86,7 @@ internal fun copyVoiceDocument(
     }
 }
 
-internal fun voiceFileDurationMs(file: File): Long {
-    val duration = audio.getDuration(file.path)
-    if (duration > 0) return duration
-    return runCatching {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(file.path)
-            if (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == null) return 0L
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-        } finally {
-            retriever.release()
-        }
-    }.getOrDefault(0L)
-}
+internal fun voiceFileDurationMs(file: File): Long = audio.getDuration(file.path)
 
 /** 读写均在工作线程执行，面板打开后始终绑定当时的微信账号。 */
 internal class VoicePanelLibrary(context: Context, private val account: String) {
@@ -422,11 +408,18 @@ internal class VoicePanelLibrary(context: Context, private val account: String) 
             require(mediaName.matches(name)) { "语音文件名无效" }
             return File(media, name)
         }
+        // 旧版本可能已把异常时长写进索引。同一文件在语音包和最近记录中只重新检测一次。
+        val measured = mutableMapOf<File, Long>()
         fun clips(array: JSONArray, recent: Boolean = false) = MutableList(array.length()) { i ->
             val item = array.getJSONObject(i)
             val recentAt = item.optLong("recentAt", if (recent) stamp.first else 0L)
-            VoiceClip(item.getString("id"), item.getString("name"), file(item.getString("file")),
-                item.getLong("duration"), item.getBoolean("pinned"), recentAt)
+            val audioFile = file(item.getString("file"))
+            val duration = item.optLong("duration", 0L).takeIf { it in 1L..Int.MAX_VALUE.toLong() }
+                ?: measured.getOrPut(audioFile) {
+                    if (audioFile.isFile) voiceFileDurationMs(audioFile) else 0L
+                }
+            VoiceClip(item.getString("id"), item.getString("name"), audioFile,
+                duration, item.getBoolean("pinned"), recentAt)
         }
         val packs = json.getJSONArray("packs")
         val state = State(MutableList(packs.length()) { i ->
@@ -434,6 +427,15 @@ internal class VoicePanelLibrary(context: Context, private val account: String) 
             VoicePack(pack.getString("id"), pack.getString("name"),
                 pack.optString("cover").takeIf { it.isNotEmpty() }?.let(::file), clips(pack.getJSONArray("clips")))
         }, clips(json.getJSONArray("recent"), recent = true))
+        if (measured.values.any { it > 0L }) {
+            try {
+                write(state)
+                return state
+            } catch (error: Exception) {
+                checkAccount()
+                HLog.e("[Hchat:VoicePanel] 保存修正后的语音时长失败", error)
+            }
+        }
         cachedState = state
         cachedStamp = stamp
         cachedGeneration = generation

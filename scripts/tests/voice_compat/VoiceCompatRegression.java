@@ -1,9 +1,12 @@
 package h.Hchat.hooks.api.media;
 
+import android.media.MediaMetadataRetriever;
 import com.tencent.mm.storage.e9;
 import h.Hchat.dexkit.DexFinder;
 import h.Hchat.hooks.api.core.WeChatApis;
 import h.Hchat.utils.HLog;
+import me.yun.silk.AacCodec;
+import me.yun.silk.SilkCodec;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -154,6 +157,18 @@ public final class VoiceCompatRegression {
         check(api.send("filehelper", newFile.toString(), 2500), "five-argument finish reaches upload");
         same(2500, finishArgs[1], "forward preserves duration");
         check(legacyCreate, "upload path enables creation");
+        SilkCodec codec = new SilkCodec();
+        MediaMetadataRetriever.duration = "27350";
+        same(1200, AacCodec.getDurationCompat("voice", codec, true), "use valid codec duration");
+        SilkCodec.duration = 418293516410647L;
+        same(27350, AacCodec.getDurationCompat("voice", codec, true), "recover oversized MP3 duration");
+        check(api.send("filehelper", newFile.toString()), "send with detected duration");
+        same(27350, finishArgs[1], "use actual duration instead of clamping overflow to 60 seconds");
+        MediaMetadataRetriever.hasAudio = null;
+        same(0, AacCodec.getDurationCompat("video", codec, true), "panel requires audio track");
+        MediaMetadataRetriever.hasAudio = "yes";
+        MediaMetadataRetriever.duration = "2147483648";
+        same(0, AacCodec.getDurationCompat("voice", codec, true), "reject invalid fallback duration");
         for (Path file : new Path[]{oldFile, newFile, dir.resolve("upload.amr")}) Files.deleteIfExists(file);
         Files.delete(dir);
         System.out.println("Voice compatibility regression: " + checks + " checks passed");

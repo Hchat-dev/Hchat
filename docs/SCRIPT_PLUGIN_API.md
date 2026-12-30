@@ -1947,6 +1947,7 @@ log("duration = " + duration + " ms");
 - `mp3ToSilk` 和 `silkToMp3` 提供了 WA 同款双参数重载，默认采样率是 `24000Hz`；Silk 相关接口会把不支持的采样率自动归一到 `24000Hz`；可识别源格式会自动使用真实采样率：AAC/M4A/MP4 以 `MediaCodec` 实际输出 PCM 采样率为准，MP3/FLAC/OGG 优先读媒体元数据，WAV 读文件头；AAC/M4A/MP4 转 Silk 会把中间 PCM 重采样到目标 Silk 采样率，避免 HE-AAC/SBR 等文件因容器采样率和解码输出采样率不一致而变速变调。只有裸 PCM 输入因为没有头信息，仍必须依赖脚本传入的 `sampleRate/pcmHz/channels`。
 - `getAudioInfo` 返回 `Map`，至少包含 `sampleRate` 和 `channelCount`。
 - `getDuration` 和 `getDurationLimited` 返回毫秒。
+- 原生解码器返回异常时长时，自动改用 Android 媒体元数据读取时长。两种方式都失败时返回 `0`。
 - `getErrorMessage` 用于把返回的负数错误码转成可读文本。
 - Hchat 默认调用本地接管后的 `Silk-Codec-Android` native 方法；上游只支持 Ogg Vorbis，因此检测到首个 Ogg 识别包为 `OpusHead` 时，会改用 Android `MediaExtractor + MediaCodec` 解码 Ogg Opus，再复用 PCM 重采样和 Silk 编码。Opus 解码失败仍返回 OGG 错误码。Silk 相关接口只接受 `8000/12000/16000/24000`，不支持的采样率按 `24000` 处理；可识别源格式会自动使用真实采样率，只有裸 PCM 输入依赖脚本传入的 `sampleRate/pcmHz/channels`；`autoToSilk`、`autoToPcm`、`autoToAac`、`autoToM4a`、`autoAacToSilk` 和 `startTransform` 都走 `ScriptAudioBridge` 的统一分发。
 - 插件处理 OGG 时必须调用上述全局方法或 `audio/audioBridge`；`SilkCodecClass` 和脚本自行 `new SilkCodec()` 暴露的是原始上游类，其 OGG 方法仍只支持 Vorbis，不包含 Hchat 的 Opus 兼容分发。
