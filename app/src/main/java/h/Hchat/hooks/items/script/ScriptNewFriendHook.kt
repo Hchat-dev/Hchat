@@ -359,7 +359,8 @@ object ScriptNewFriendHook {
         val wxid: String,
         val verifyUsername: String,
         val ticket: String,
-        val scene: Int
+        val scene: Int,
+        val room: String = ""
     )
 
     private data class VerifyAlias(

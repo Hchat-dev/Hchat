@@ -17,6 +17,7 @@ public class AacCodec {
 
     private static final int TIMEOUT_US = 10000;
     private static final long DECODE_STALL_TIMEOUT_MS = 30000L;
+    private static final int PCM_BUFFER_BYTES = 64 * 1024;
     private static final int DEFAULT_SAMPLE_RATE = 44100;
     private static final int DEFAULT_CHANNEL_COUNT = 1;
     private static final int DEFAULT_BIT_RATE = 128000;
@@ -302,6 +303,7 @@ public class AacCodec {
             ByteBuffer[] outputBuffers = codec.getOutputBuffers();
 
             MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+            byte[] pcm = new byte[0];
             boolean sawInputEOS = false;
             boolean sawOutputEOS = false;
             long decodedBytes = 0L;
@@ -338,29 +340,26 @@ public class AacCodec {
                         outputBuffer.position(bufferInfo.offset);
                         outputBuffer.limit(bufferInfo.offset + bufferInfo.size);
                         
-                        byte[] buffer = new byte[bufferInfo.size];
-                        outputBuffer.get(buffer);
-                        
-                        if (outputChannelCount == 1) {
-                            fos.write(buffer);
-                            decodedBytes += buffer.length;
-                        } else {
+                        int bytes = bufferInfo.size;
+                        if (pcm.length < bytes) pcm = new byte[bytes];
+                        outputBuffer.get(pcm, 0, bytes);
+                        if (outputChannelCount != 1) {
                             int channels = Math.max(1, outputChannelCount);
-                            int frameCount = bufferInfo.size / (channels * 2);
-                            byte[] monoBuffer = new byte[frameCount * 2];
+                            int frameCount = bytes / (channels * 2);
+                            // 读完一帧再写回单声道采样，写入位置始终在未读数据之前。
                             for (int frame = 0; frame < frameCount; frame++) {
                                 long sum = 0L;
                                 for (int channel = 0; channel < channels; channel++) {
-                                    int index = (frame * channels + channel) * 2;
-                                    sum += (short) ((buffer[index] & 0xFF) | (buffer[index + 1] << 8));
+                                    sum += readPcm16(pcm, frame * channels + channel);
                                 }
                                 int sample = (int) (sum / channels);
-                                monoBuffer[frame * 2] = (byte)(sample & 0xFF);
-                                monoBuffer[frame * 2 + 1] = (byte)((sample >> 8) & 0xFF);
+                                pcm[frame * 2] = (byte) sample;
+                                pcm[frame * 2 + 1] = (byte) (sample >> 8);
                             }
-                            fos.write(monoBuffer);
-                            decodedBytes += monoBuffer.length;
+                            bytes = frameCount * 2;
                         }
+                        fos.write(pcm, 0, bytes);
+                        decodedBytes += bytes;
                     }
                     codec.releaseOutputBuffer(outputBufferIndex, false);
                     if (outputEos) {
@@ -845,40 +844,49 @@ public class AacCodec {
         long byteLength = inputFile.length();
         if (byteLength < 2 || byteLength > Integer.MAX_VALUE - 1) return false;
 
-        int inputLength = (int) (byteLength & ~1L);
-        byte[] inputBytes = new byte[inputLength];
-        RandomAccessFile input = new RandomAccessFile(inputFile, "r");
-        try {
-            input.readFully(inputBytes);
-        } finally {
-            input.close();
-        }
-
-        int inputSamples = inputLength / 2;
-        int outputSamples = Math.max(1, (int) Math.round(inputSamples * (double) targetRate / sourceRate));
-        byte[] outputBytes = new byte[outputSamples * 2];
+        int inputSamples = (int) (byteLength / 2);
+        long outputSamples = Math.max(1L, Math.round(inputSamples * (double) targetRate / sourceRate));
         double ratio = sourceRate / (double) targetRate;
+        byte[] inputBytes = new byte[PCM_BUFFER_BYTES];
+        byte[] outputBytes = new byte[PCM_BUFFER_BYTES];
 
-        for (int i = 0; i < outputSamples; i++) {
-            double sourcePosition = i * ratio;
-            int sourceIndex = (int) sourcePosition;
-            double fraction = sourcePosition - sourceIndex;
+        try (RandomAccessFile input = new RandomAccessFile(inputFile, "r");
+             FileOutputStream output = new FileOutputStream(outputPath)) {
+            int loaded = 0;
+            long outputIndex = 0;
+            int buffered = 0;
+            while (loaded < inputSamples) {
+                if (Thread.currentThread().isInterrupted()) return false;
+                // 跨块插值需要相邻两个采样点。上一块最后一个采样点留在新块开头。
+                int overlap = loaded == 0 ? 0 : 1;
+                int blockStart = loaded - overlap;
+                int count = Math.min(inputSamples - blockStart, inputBytes.length / 2);
+                input.readFully(inputBytes, overlap * 2, (count - overlap) * 2);
+                loaded = blockStart + count;
+                int limit = loaded == inputSamples ? loaded : loaded - 1;
 
-            int sampleA = readPcm16(inputBytes, Math.min(sourceIndex, inputSamples - 1));
-            int sampleB = readPcm16(inputBytes, Math.min(sourceIndex + 1, inputSamples - 1));
-            int sample = (int) Math.round(sampleA + (sampleB - sampleA) * fraction);
-            sample = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, sample));
+                while (outputIndex < outputSamples) {
+                    // 始终按全局输出序号定位，避免分块取整造成累计偏移。
+                    double position = outputIndex * ratio;
+                    int sourceIndex = (int) position;
+                    if (sourceIndex >= limit) break;
+                    int localIndex = sourceIndex - blockStart;
+                    int left = readPcm16(inputBytes, localIndex);
+                    int right = readPcm16(inputBytes, Math.min(localIndex + 1, count - 1));
+                    int sample = (int) Math.round(left + (right - left) * (position - sourceIndex));
+                    outputBytes[buffered++] = (byte) sample;
+                    outputBytes[buffered++] = (byte) (sample >> 8);
+                    outputIndex++;
+                    if (buffered == outputBytes.length) {
+                        if (Thread.currentThread().isInterrupted()) return false;
+                        output.write(outputBytes);
+                        buffered = 0;
+                    }
+                }
 
-            int outputIndex = i * 2;
-            outputBytes[outputIndex] = (byte) (sample & 0xFF);
-            outputBytes[outputIndex + 1] = (byte) ((sample >> 8) & 0xFF);
-        }
-
-        FileOutputStream output = new FileOutputStream(outputPath);
-        try {
-            output.write(outputBytes);
-        } finally {
-            output.close();
+                System.arraycopy(inputBytes, (count - 1) * 2, inputBytes, 0, 2);
+            }
+            if (buffered > 0) output.write(outputBytes, 0, buffered);
         }
         return true;
     }

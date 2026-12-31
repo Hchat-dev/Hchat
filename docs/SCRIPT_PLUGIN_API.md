@@ -782,9 +782,9 @@ void onNewFriend(String wxid, String ticket, int scene) {
 | `getContactLabelListInfo()` | 返回联系人标签 `Map` 列表，适合批量读取和搜索。 |
 | `getContactByLabelId(String labelId)` | 通过标签 ID 返回联系人 wxid 列表。 |
 | `getContactByLabelName(String labelName)` | 通过标签名称返回联系人 wxid 列表。 |
-| `addContactLabel(String labelName)` | Hchat 便利接口：增加联系人标签，返回标签 ID；同名标签已存在时返回已有 ID。 |
-| `modifyContactLabelList(String username, String labelName)` | 修改好友标签为单个标签。 |
-| `modifyContactLabelList(String username, List<String> labelNames)` | 修改好友标签为多个标签；传空列表会清空标签。 |
+| `addContactLabel(String labelName)` | 同名正式标签已存在时返回已有 ID，新建标签请求提交后返回预估 ID。 |
+| `modifyContactLabelList(String username, String labelName)` | 为好友追加一个已同步的标签。 |
+| `modifyContactLabelList(String username, List<String> labelNames)` | 为好友追加多个已同步的标签，传空列表会清空标签。 |
 | `verifyUser(String wxid, String ticket, int scene)` | 通过好友申请。来自 `onNewFriend(...)` 的真实联系人 ID 会自动映射回微信验证用户名。 |
 | `verifyUser(String wxid, String ticket, int scene, int privacy)` | 通过好友申请，并传入隐私参数。来自 `onNewFriend(...)` 的真实联系人 ID 会自动映射回微信验证用户名。 |
 | `addChatroomMember(String chatroomId, String addMember)` | 添加群成员。 |
@@ -1068,8 +1068,8 @@ modifyContactLabelList("wxid_xxx", names);
 - 旧代码写了 `List<FriendInfo>` 或 `List<GroupInfo>` 时可以继续使用；如果只想减少强类型依赖，也可以写成 `Object` 或不写类型。
 - 批量读取好友、群聊、群成员时，优先使用 `getFriendListInfo()`、`getGroupListInfo()`、`getGroupMemberListInfo(String groupWxid)`，速度比逐个对象反射字段更快。
 - 批量读取标签时，优先使用 `getContactLabelListInfo()`；需要 WA 同款对象写法时使用 `getContactLabelList()`。
-- `addContactLabel(String labelName)` 是 Hchat 额外便利接口，不是 WA 公开文档里的同款接口；返回空字符串表示创建失败。底层优先走微信原生 `addcontactlabel` 网络场景，不再只靠本地数据库插入。
-- `modifyContactLabelList(...)` 按 WA 同款签名提供；只匹配已经存在的标签名，不存在的标签会被跳过。传入的标签会替换该好友原来的整组标签。底层会先调用微信原生标签存储把标签名解析成微信内部同款的 `contactLabelIds` 字符串，再走 `modifycontactlabellist` 网络场景并同步本地联系人表，避免自己手拼标签串导致微信侧不生效。
+- `addContactLabel(String labelName)` 是 Hchat 提供的便利接口。名称已存在时返回正式标签 ID，新建请求提交后返回预估 ID，空字符串表示失败。新标签需等微信完成同步后才能分配给好友。
+- `modifyContactLabelList(...)` 按名称追加标签，保留好友已有的有效标签。传入空列表可以清空标签。读取不到本地联系人或任一名称尚无正式标签 ID 时，会停止本次提交。自动同意功能会等待联系人和标签同步，直接调用脚本接口时需自行确认时机。
 - `getFriendListInfo()` 读取字段用 `friend.get("wxid")`、`friend.get("displayName")`、`friend.get("remarkName")`、`friend.get("nickname")`。
 - `getGroupListInfo()` 读取字段用 `group.get("roomId")`、`group.get("name")`、`group.get("remarkName")`、`group.get("displayName")`、`group.get("memberCount")`、`group.get("memberList")`。
 - `getGroupMemberListInfo(groupWxid)` 读取字段用 `member.get("wxid")`、`member.get("displayName")`、`member.get("groupNick")`、`member.get("remarkName")`、`member.get("nickname")`。
