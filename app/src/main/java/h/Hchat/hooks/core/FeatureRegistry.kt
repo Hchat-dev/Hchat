@@ -73,7 +73,7 @@ import h.Hchat.hooks.items.quoteclear.QuoteDeleteClearFeature
 import h.Hchat.hooks.items.quickcontactedit.QuickContactEditFeature
 import h.Hchat.hooks.items.quickmoments.QuickMomentsFeature
 import h.Hchat.hooks.items.quickread.QuickMarkReadFeature
-import h.Hchat.hooks.items.quickterminate.QuickTerminateFeature
+import h.Hchat.hooks.items.quickrestart.QuickRestartFeature
 import h.Hchat.hooks.items.floatingchatfooter.FloatingChatFooterFeature
 import h.Hchat.hooks.items.floatingchattopbar.FloatingChatTopBarFeature
 import h.Hchat.hooks.items.quicktoolbar.QuickToolbarFeature
@@ -127,7 +127,7 @@ object FeatureRegistry {
             .register(QuickGroupChatLabelFeature())
             .register(QuickMomentsFeature())
             .register(QuickMarkReadFeature())
-            .register(QuickTerminateFeature())
+            .register(QuickRestartFeature())
             .register(AutoReplyFeature())
             .register(GroupManagementFeature())
             .register(AutoMessageForwardFeature())
