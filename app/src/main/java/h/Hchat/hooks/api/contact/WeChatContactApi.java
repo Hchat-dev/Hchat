@@ -1309,7 +1309,10 @@ public final class WeChatContactApi {
     private void installNetworkHook() {
         if (networkHookInstalled || networkDispatcher == null || dexFinder == null) return;
         if (dexFinder.netQueueClass == null && dexFinder.netQueueCandidateClasses.isEmpty()) return;
-        networkDispatcher.hookNetworkQueue(dexFinder.netQueueClass, dexFinder.netQueueCandidateClasses);
+        networkDispatcher.hookNetworkQueue(
+                dexFinder.netQueueClass,
+                dexFinder.netQueueCandidateClasses,
+                dexFinder.mmKernelClass);
         networkHookInstalled = true;
     }
 

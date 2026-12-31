@@ -16328,7 +16328,7 @@ internal fun FakeLoginVersionMiuixPage(
         mutableStateOf(
             sp.getBoolean(
                 FakeLoginVersionSettings.KEY_ENABLE,
-                FakeLoginVersionSettings.DEFAULT_ENABLE
+                FakeLoginVersionSettings.defaultEnable(context)
             )
         )
     }
@@ -16352,7 +16352,7 @@ internal fun FakeLoginVersionMiuixPage(
                     SwitchRow(
                         checked = enabled,
                         title = "登录版本兼容",
-                        summary = "仅修改四种登录认证请求的客户端版本号，兼容旧版微信登录检查",
+                        summary = "仅修改四种登录认证请求的客户端版本号（8.0.70 以下默认开启，8.0.70 及以上默认关闭；8.0.81 及以上自动跳过）",
                         onCheckedChange = {
                             enabled = it
                             sp.edit().putBoolean(FakeLoginVersionSettings.KEY_ENABLE, it).apply()

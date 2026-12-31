@@ -2220,9 +2220,14 @@ DexClub 横向核验如下，表内混淆名称仅作 APK 证据，运行时代�
 
 ## 登录版本兼容
 
-杂项中的“登录版本兼容”默认开启且在 `TermsGate` 协议同意前即放行加载，开启时仅修改 manualauth、secmanualauth、autoauth 和 secautoauth 认证请求的 BaseRequest.clientVersion，关闭开关后恢复微信原始版本号，其它网络请求继续使用微信原始版本号。当前伪装值来自本机微信 8.0.81 APK（versionCode 3240，客户端版本 0x28005131）。
+杂项中的“登录版本兼容”按宿主微信版本决定默认值：`8.0.70` 以下默认开启（并在 `TermsGate` 协议同意前即放行加载，保障旧版登录入口可用），`8.0.70` 及以上（含 `8.0.80`、`8.0.81`）默认关闭且不挂 Hook，避免在高版本微信上对 `autoauth` 产生版本错配或全量 CGI 拦截；本机客户端版本号已 ≥ 目标伪装值（`8.0.81` / `0x28005131`）时自动跳过安装。开启时仅修改 manualauth、secmanualauth、autoauth 和 secautoauth 认证请求的 `BaseRequest.clientVersion`，并在挂钩时缓存 `getType` / `setClientVersion` 方法与直读 `chain.getArg(...)`，避免对全量非登录 CGI 重复反射与列表分配；关闭开关后恢复微信原始版本号，其它网络请求继续使用微信原始版本号。当前伪装值来自本机微信 8.0.81 APK（versionCode 3240，客户端版本 `0x28005131`）。
 
-8.0.49 与 8.0.81 APK 的 dexsql 证据确认 manualauth / secmanualauth CGI 类型分别为 0x2bd / 0xfc，autoauth / secautoauth 分别为 0x2be / 0x2fb。两版的 fillBaseReq 都在认证请求序列化前写入 BaseRequest.clientVersion，并从请求对象读取 getType()。功能通过 `fillBaseReq` 方法名与 `summerauths check cgi` 子串联合定位并校验父类/接口方法签名，筛选四种认证 CGI 替换版本号，定位结果按微信运行时身份缓存。已在真机微信 8.0.49 验证生效。
+8.0.49、8.0.80 与 8.0.81 APK 的 dexsql 证据确认 manualauth / secmanualauth CGI 类型分别为 0x2bd / 0xfc，autoauth / secautoauth 分别为 0x2be / 0x2fb。三版的 `fillBaseReq`（8.0.80 为 `com.tencent.mm.modelbase.l1#fillBaseReq`）都在认证请求序列化前写入 `BaseRequest.clientVersion`，并从请求对象读取 `getType()`。功能通过 `fillBaseReq` 方法名与 `summerauths check cgi` 子串联合定位并校验父类/接口方法签名，筛选四种认证 CGI 替换版本号，定位结果按微信运行时身份缓存。
+
+## 网络队列发包器（零常驻 Hook 直取）
+
+- `WeChatNetworkDispatcher` 优先直接通过 `DexFinder.mmKernelClass`（或队列类/候选类）上的公开静态无参 `() -> NetSceneQueue` 方法直取官方队列单例（已通过 dexsql 核验 8.0.49 `u70.k1.d() -> modelbase.p1`、8.0.80 `zp0.j1.e() -> modelbase.s1`、8.0.81 `jr0.i1.e() -> modelbase.t1`），并仅选取主队列类上返回 `boolean` 的非静态 `doScene` 入口（8.0.49 `p1.f/g`、8.0.80 `s1.g/h`、8.0.81 `t1.g/h`），正常版本启动期与日常收发在微信网络队列上保持 **0 Hook**。
+- 不再扫描 50 余个 `netQueueCandidateClasses` 批量挂钩，也不再 Hook `cancel`（`d`）、`public final doSceneImp`（`i`/`h`）、`NetSceneBase#accept/acceptConcurrent` 或 `RunCgi#b` 等方法；仅在静态入口完全缺失的极端兼容场景下，临时对主队列类的 `boolean` 发包入口挂一次单次捕获 Hook，拿到队列实例后立即解绑，并在 `WechatApiFeature.onDestroy` 清理句柄。
 
 ## 液态玻璃闪屏与语音时长修复（2026-12-29）
 

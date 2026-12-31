@@ -183,6 +183,8 @@ public class WechatApiFeature implements Feature {
 
     @Override
     public void onDestroy(FeatureContext context) {
+        WeChatNetworkApi networkApi = WeChatApis.network();
+        if (networkApi != null) networkApi.releaseHooks();
         WeChatTaskApi taskApi = WeChatApis.tasks();
         if (taskApi != null) taskApi.shutdown();
         WeChatApis.clear();
