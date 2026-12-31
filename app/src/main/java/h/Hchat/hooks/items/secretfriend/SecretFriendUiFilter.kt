@@ -236,7 +236,11 @@ internal object SecretFriendUiFilter {
         if (chatActive && (name.endsWith(".ui.LauncherUI") ||
                 name.endsWith(".ui.halfscreen.HalfScreenTransparentActivity"))
         ) return Mode.CHAT_AT
-        if (name == "com.tencent.mm.ui.transmit.SelectConversationUI") return Mode.EXACT
+        // 8.0.81 普通消息使用微信原生「转发」时打开的是 MvvmContactListUI，
+        // 旧版/部分入口仍是 SelectConversationUI，两种分享选择页都要过滤。
+        if (name == "com.tencent.mm.ui.transmit.SelectConversationUI" ||
+            name == "com.tencent.mm.ui.mvvm.MvvmContactListUI"
+        ) return Mode.EXACT
         if (name.contains("fts", ignoreCase = true) || name.contains("Search", ignoreCase = true)) {
             return Mode.SEARCH
         }

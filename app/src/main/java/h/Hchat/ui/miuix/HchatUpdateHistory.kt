@@ -10,6 +10,16 @@ internal data class HchatUpdateHistoryEntry(
  */
 internal val HCHAT_UPDATE_HISTORY: List<HchatUpdateHistoryEntry> = listOf(
     HchatUpdateHistoryEntry(
+        "6.98",
+        listOf(
+            "密友功能增强：聊天输入口令支持自定义（默认 #hchat-add、#hchat-del、#hchat-hide、#hchat-show、#hchat-id），新增摇一摇恢复隐藏和密友消息顶部标题加粗",
+            "修复密友隐藏聊天记录在临时显示和首页进入聊天时未生效，以及搜索、分享选择联系人和群聊 @ 成员选择器仍显示密友的问题；新增独立「隐藏分享选择联系人」开关",
+            "群组分组新增「批量删除无效群」「批量保存到通讯录」和「自动同意入群」；自动同意入群支持全部、白名单、黑名单及后台处理，无需打开邀请页",
+            "完善群聊管理设置，修复账号与邀请识别，兼容群邀请返回的深圳域名，修复批量删除无效群漏识别退群会话",
+            "「快捷终止」改为「快捷重启」：调用微信原生重启流程并保留原开关配置，群聊管理入口归类到「群组」分组"
+        )
+    ),
+    HchatUpdateHistoryEntry(
         "6.97",
         listOf(
             "密友功能改为 Hchat 风格二级菜单，新增隐藏聊天记录遮罩、快捷显示触发次数/长按时间/临时显示时长、数字解除密码、群聊 @ 独立隐藏、密友消息专属震动、适配诊断和清空配置",
