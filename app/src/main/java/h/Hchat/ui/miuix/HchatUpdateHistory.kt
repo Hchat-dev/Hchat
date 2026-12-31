@@ -10,6 +10,14 @@ internal data class HchatUpdateHistoryEntry(
  */
 internal val HCHAT_UPDATE_HISTORY: List<HchatUpdateHistoryEntry> = listOf(
     HchatUpdateHistoryEntry(
+        "6.96",
+        listOf(
+            "好友请求设置拆分：收到申请支持关闭、手动通过、自动通过；欢迎语和好友标签支持逐人确认",
+            "优化聊天消息列表上下滑动卡顿：防撤回徽标仅在需要时解析消息并缓存反射结果",
+            "降低音频重采样内存占用，长语音处理更省内存"
+        )
+    ),
+    HchatUpdateHistoryEntry(
         "6.95",
         listOf(
             "语音面板新增长按语音键打开、在线语音合成（悟声）和面板内语音裁剪；在线合成支持生成类型、生成模式、语言、语速、生动表达、情感控制等设置",
