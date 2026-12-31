@@ -10,6 +10,15 @@ internal data class HchatUpdateHistoryEntry(
  */
 internal val HCHAT_UPDATE_HISTORY: List<HchatUpdateHistoryEntry> = listOf(
     HchatUpdateHistoryEntry(
+        "6.97",
+        listOf(
+            "密友功能改为 Hchat 风格二级菜单，新增隐藏聊天记录遮罩、快捷显示触发次数/长按时间/临时显示时长、数字解除密码、群聊 @ 独立隐藏、密友消息专属震动、适配诊断和清空配置",
+            "移除 zifeiyu 分支引入的主界面列表栏、主界面右上角菜单等美化功能，悬浮聊天栏、标签栏和消息气泡等恢复主仓库样式",
+            "红包记录新增清除功能，抢到红包语音播报遵循系统静音与勿扰模式",
+            "同步登录版本兼容修复：微信 8.0.70 以下默认启用，8.0.70 及以上默认关闭，宿主版本已达标时不再挂 Hook"
+        )
+    ),
+    HchatUpdateHistoryEntry(
         "6.96",
         listOf(
             "好友请求设置拆分：收到申请支持关闭、手动通过、自动通过；欢迎语和好友标签支持逐人确认",
