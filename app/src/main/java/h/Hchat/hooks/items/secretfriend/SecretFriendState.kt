@@ -39,6 +39,8 @@ object SecretFriendState {
         const val BLOCK_CHAT = "block_chat"
         const val BLOCK_PROFILE = "block_profile"
         const val CALL = "call"
+        const val CHAT_HISTORY = "chat_history"
+        const val AT_PICKER = "at_picker"
 
         /** 设置页顺序 + 中文名 + 默认值（与 [defaultOn] 必须成对一致） */
         val all: List<Triple<String, String, Boolean>> = listOf(
@@ -53,6 +55,8 @@ object SecretFriendState {
             Triple(BLOCK_CHAT, "禁止进入聊天", false),
             Triple(BLOCK_PROFILE, "禁止查看资料", false),
             Triple(CALL, "拦截语音/视频通话", true),
+            Triple(CHAT_HISTORY, "隐藏聊天记录", false),
+            Triple(AT_PICKER, "群聊 @ 成员隐藏", true),
         )
 
         /** 总闸关闭时一律 false */

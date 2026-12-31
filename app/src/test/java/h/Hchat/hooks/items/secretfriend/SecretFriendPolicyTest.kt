@@ -33,10 +33,12 @@ class SecretFriendPolicyTest {
 
     @Test
     fun secretFriendSurfacesKeepExpectedDefaults() {
-        assertEquals(11, SecretFriendState.Surface.all.size)
+        assertEquals(13, SecretFriendState.Surface.all.size)
         assertTrue(SecretFriendState.Surface.defaultOf(SecretFriendState.Surface.CALL))
         assertTrue(SecretFriendState.Surface.defaultOf(SecretFriendState.Surface.CONVERSATIONS))
         assertFalse(SecretFriendState.Surface.defaultOf(SecretFriendState.Surface.BLOCK_CHAT))
         assertFalse(SecretFriendState.Surface.defaultOf(SecretFriendState.Surface.BLOCK_PROFILE))
+        assertFalse(SecretFriendState.Surface.defaultOf(SecretFriendState.Surface.CHAT_HISTORY))
+        assertTrue(SecretFriendState.Surface.defaultOf(SecretFriendState.Surface.AT_PICKER))
     }
 }

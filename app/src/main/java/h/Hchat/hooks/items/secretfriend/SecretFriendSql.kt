@@ -280,18 +280,21 @@ object SecretFriendSql {
     /** FTS 通道：全局搜索命中密友的聊天记录/联系人时把它滤掉 */
     fun rewriteFts(sql: String): String? {
         if (!SecretFriendState.active()) return null
-        if (!SecretFriendState.surfaceOn(SecretFriendState.Surface.SEARCH)) return null
         val hidden = SecretFriendState.hidden()
         if (hidden.isEmpty()) return null
+
+        // 群聊 @ 成员/共同群聊映射在单独的「@ 选择器」开关下工作；关闭搜索面时仍可单独隐藏。
+        if (SecretFriendState.surfaceOn(SecretFriendState.Surface.AT_PICKER)) {
+            rewriteChatroomMembers(sql, hidden)?.let { return it }
+        }
+
+        if (!SecretFriendState.surfaceOn(SecretFriendState.Surface.SEARCH)) return null
 
         // 服务通知搜索：联系人列是 talker（aux_index 恒为 'notifymessage'，包一层没用）
         if (sql.contains("FTS5MetaServiceNotify", false)) {
             if (sql.contains("talker not in", true)) return null
             return wrapWithNotIn(sql, "talker", hidden)
         }
-
-        // 共同群聊/群聊计数/成员建议的映射表：谓词必须进 ON 子句，追加到外层 WHERE 会引用不到列
-        rewriteChatroomMembers(sql, hidden)?.let { return it }
 
         val lower = sql.lowercase()
         val auxIndexShape = Regex(

@@ -1,12 +1,18 @@
 package h.Hchat.hooks.items.secretfriend
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.app.Activity
+import android.app.AlertDialog
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.view.MotionEvent
 import android.view.View
+import android.widget.EditText
 import android.widget.TextView
+import android.widget.Toast
 import h.Hchat.hooks.core.MethodHook
 import h.Hchat.utils.KavaReflector
 import java.lang.ref.WeakReference
@@ -24,8 +30,7 @@ object SecretFriendGesture {
     private const val HOME_UI = "com.tencent.mm.ui.HomeUI"
     private const val TITLE_METHOD = "A"
     private const val TITLE_FIELD = "e"
-    private const val LONG_PRESS_MS = 2000L
-    private const val DOUBLE_TAP_WINDOW_MS = 500L
+    private const val CLICK_SEQUENCE_WINDOW_MS = 800L
 
     private val main = Handler(Looper.getMainLooper())
     private val mainTitles = setOf("微信", "WeChat")
@@ -104,31 +109,39 @@ object SecretFriendGesture {
             MotionEvent.ACTION_DOWN -> {
                 pressed = true
                 longTask?.let { main.removeCallbacks(it) }
+                val longPressMs = SecretFriendPrefs.getInt(
+                    SecretFriendKeys.SF_QUICK_LONG_PRESS_MS,
+                    SecretFriendKeys.DEFAULT_QUICK_LONG_PRESS_MS
+                ).coerceIn(500, 3000).toLong()
                 val task = Runnable {
                     if (!pressed) return@Runnable
                     pressed = false
                     tapCount = 0
                     lastTapAt = 0L
-                    SecretFriendLog.i("$TAG: 长按 2 秒触发")
-                    toggleVisibility()
+                    SecretFriendLog.i("$TAG: 长按 $longPressMs ms 触发")
+                    toggleVisibility(view)
                 }
                 longTask = task
-                main.postDelayed(task, LONG_PRESS_MS)
+                main.postDelayed(task, longPressMs)
 
                 val now = SystemClock.uptimeMillis()
-                if (now - lastTapAt <= DOUBLE_TAP_WINDOW_MS) {
+                if (lastTapAt > 0L && now - lastTapAt <= CLICK_SEQUENCE_WINDOW_MS) {
                     tapCount++
                 } else {
                     tapCount = 1
                 }
                 lastTapAt = now
-                if (tapCount >= 2) {
+                val clickCount = SecretFriendPrefs.getInt(
+                    SecretFriendKeys.SF_QUICK_CLICK_COUNT,
+                    SecretFriendKeys.DEFAULT_QUICK_CLICK_COUNT
+                ).coerceIn(2, 8)
+                if (tapCount >= clickCount) {
                     tapCount = 0
                     lastTapAt = 0L
                     pressed = false
                     cancelLong()
-                    SecretFriendLog.i("$TAG: 双击触发")
-                    toggleVisibility()
+                    SecretFriendLog.i("$TAG: 连续点击 $clickCount 次触发")
+                    toggleVisibility(view)
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -143,7 +156,7 @@ object SecretFriendGesture {
         longTask = null
     }
 
-    private fun toggleVisibility() {
+    private fun toggleVisibility(anchor: View?) {
         if (!SecretFriendState.masterOn()) return
         if (SecretFriendState.hidden().isEmpty()) {
             SecretFriendLog.i("$TAG: 名单为空，忽略切换")
@@ -153,10 +166,53 @@ object SecretFriendGesture {
             SecretFriendState.hideNow()
             SecretFriendLog.i("$TAG: 恢复隐藏")
         } else {
-            val minutes = SecretFriendPrefs.getInt(SecretFriendKeys.SF_SHOW_MINUTES, 10).coerceIn(1, 24 * 60)
-            SecretFriendState.showFor(minutes)
-            SecretFriendLog.i("$TAG: 临时显示 $minutes 分钟")
+            val showAction = {
+                val minutes = SecretFriendPrefs.getInt(SecretFriendKeys.SF_SHOW_MINUTES, 10).coerceIn(1, 24 * 60)
+                SecretFriendState.showFor(minutes)
+                SecretFriendLog.i("$TAG: 临时显示 $minutes 分钟")
+                SecretFriendRuntime.refreshHome(classLoader)
+                SecretFriendChatHistory.refresh()
+            }
+            val password = SecretFriendPrefs.getString(SecretFriendKeys.SF_QUICK_PASSWORD, "").orEmpty()
+            if (password.isBlank()) {
+                showAction()
+            } else if (!promptPassword(anchor, password, showAction)) {
+                return
+            }
         }
         SecretFriendRuntime.refreshHome(classLoader)
+        SecretFriendChatHistory.refresh()
+    }
+
+    private fun promptPassword(anchor: View?, expected: String, onSuccess: () -> Unit): Boolean {
+        val activity = findActivity(anchor?.context) ?: return false
+        val input = EditText(activity).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "请输入解除密码"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("临时显示密友")
+            .setMessage("输入解除密码后临时显示隐藏的联系人")
+            .setView(input)
+            .setPositiveButton("确定") { _, _ ->
+                if (input.text.toString() == expected) {
+                    onSuccess()
+                } else {
+                    Toast.makeText(activity, "密码不正确", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+        return true
+    }
+
+    private fun findActivity(context: Context?): Activity? {
+        var current = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
     }
 }

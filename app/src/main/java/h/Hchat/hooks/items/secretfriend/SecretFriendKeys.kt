@@ -6,6 +6,16 @@ object SecretFriendKeys {
     const val SF_SHOW_MINUTES = "sf_show_minutes"
     const val SF_TRIPLE_TAP = "sf_triple_tap"
     const val DEFAULT_TRIPLE_TAP = true
+    const val SF_QUICK_CLICK_COUNT = "sf_quick_click_count"
+    const val DEFAULT_QUICK_CLICK_COUNT = 2
+    const val SF_QUICK_LONG_PRESS_MS = "sf_quick_long_press_ms"
+    const val DEFAULT_QUICK_LONG_PRESS_MS = 2000
+    const val SF_QUICK_PASSWORD = "sf_quick_password"
+    const val SF_CHAT_HISTORY_CLICK_COUNT = "sf_chat_history_click_count"
+    const val DEFAULT_CHAT_HISTORY_CLICK_COUNT = 3
+    const val SF_CHAT_HISTORY_WINDOW_MS = "sf_chat_history_window_ms"
+    const val DEFAULT_CHAT_HISTORY_WINDOW_MS = 1500
+    const val SF_HIDDEN_VIBRATE = "sf_hidden_vibrate"
 
     fun sfSurface(name: String): String = "sf_s_$name"
 }

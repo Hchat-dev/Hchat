@@ -1,5 +1,10 @@
 package h.Hchat.hooks.items.secretfriend
 
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import h.Hchat.hooks.items.secretfriend.SecretFriendState
 import h.Hchat.hooks.core.MethodHook
 import java.util.concurrent.atomic.AtomicInteger
@@ -39,6 +44,7 @@ object SecretFriendNotify {
 
     /** 调试用：每个进程最多打前几次调用，确认锚点是不是真有流量、走的哪条 */
     private val calls = AtomicInteger(0)
+    @Volatile private var lastVibrateAt = 0L
 
     fun install(cl: ClassLoader): String {
         var n = 0
@@ -106,12 +112,30 @@ object SecretFriendNotify {
                     val s = a as? String ?: continue
                     if (s in hidden) {
                         param.result = null
+                        maybeVibrate()
                         SecretFriendLog.i("$TAG: 已抑制通知 ${param.method.name} talker=${s.take(24)}")
                         return
                     }
                 }
             } catch (t: Throwable) {
                 SecretFriendLog.e("$TAG: 通知抑制异常（已忽略）", t)
+            }
+        }
+    }
+
+    private fun maybeVibrate() {
+        if (!SecretFriendPrefs.getBool(SecretFriendKeys.SF_HIDDEN_VIBRATE, false)) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastVibrateAt < 800L) return
+        val context = SecretFriendRuntime.context() ?: return
+        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+        lastVibrateAt = now
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(120L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(120L)
             }
         }
     }
