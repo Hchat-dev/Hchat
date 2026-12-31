@@ -96,15 +96,17 @@ private fun readGroups(account: String, membership: GroupMembership, ids: Set<St
     val groups = mutableListOf<GroupRow>()
     val batches = ids?.chunked(200) ?: listOf(emptyList())
     for (batch in batches) {
-        val filter = if (batch.isEmpty()) "" else "AND r.username IN (${batch.joinToString { "?" }})"
+        val filter = if (batch.isEmpty()) "" else "AND g.chatroomname IN (${batch.joinToString { "?" }})"
         val sql = """
-            SELECT r.username, r.type, g.chatroomStatus, g.memberlist, g.memberCount, g.roomowner,
-                   c.username AS conversationId, r.nickname, r.alias, r.conRemark, i.reserved1, i.reserved2, r.encryptUsername
-            FROM chatroom g JOIN rcontact r ON r.username = g.chatroomname
-            LEFT JOIN rconversation c ON c.username = r.username
-            LEFT JOIN img_flag i ON i.username = r.username
-            WHERE (r.username LIKE '%@chatroom' OR r.username LIKE '%@im.chatroom')
-              AND r.username != 'medianote@chatroom' $filter
+            SELECT g.chatroomname, r.type, g.chatroomStatus, g.memberlist, g.memberCount,
+                   c.username AS conversationId, r.nickname, r.alias, r.conRemark,
+                   i.reserved1, i.reserved2, r.encryptUsername, g.chatroomnick, r.username AS contactId
+            FROM chatroom g
+            LEFT JOIN rcontact r ON r.username = g.chatroomname
+            LEFT JOIN rconversation c ON c.username = g.chatroomname
+            LEFT JOIN img_flag i ON i.username = g.chatroomname
+            WHERE (g.chatroomname LIKE '%@chatroom' OR g.chatroomname LIKE '%@im.chatroom')
+              AND g.chatroomname != 'medianote@chatroom' $filter
         """.trimIndent()
         val args = batch.takeIf { it.isNotEmpty() }?.toTypedArray()
         val cursor = checkNotNull(database.rawQuery(sql, args)) { "读取微信群聊失败" }
@@ -114,20 +116,25 @@ private fun readGroups(account: String, membership: GroupMembership, ids: Set<St
                 if (id.startsWith('@') || id.count { it == '@' } != 1 ||
                     id.any { it.isWhitespace() || it.isISOControl() }
                 ) continue
-                val type = cursor.getString(1)?.toIntOrNull() ?: continue
+                val hasConversation = !cursor.isNull(5)
+                val type = if (membership == GroupMembership.INVALID && hasConversation && cursor.isNull(13)) {
+                    0
+                } else {
+                    cursor.getString(1)?.toIntOrNull() ?: continue
+                }
                 if (membership == GroupMembership.ACTIVE && type and 1 != 0) continue
                 if (cursor.membership(account) != membership) continue
                 val contact = WeChatContact(
                     wxId = id,
-                    nickname = cursor.getString(7),
-                    customWxId = cursor.getString(8),
-                    remarkName = cursor.getString(9),
-                    avatarUrl = cursor.getString(10),
-                    avatarBackupUrl = cursor.getString(11),
-                    encryptedUsername = cursor.getString(12),
+                    nickname = cursor.getString(6)?.takeIf { it.isNotBlank() } ?: cursor.getString(12),
+                    customWxId = cursor.getString(7),
+                    remarkName = cursor.getString(8),
+                    avatarUrl = cursor.getString(9),
+                    avatarBackupUrl = cursor.getString(10),
+                    encryptedUsername = cursor.getString(11),
                     province = "", city = "", gender = 0, type = type
                 )
-                if (contact.isGroup()) groups.add(GroupRow(contact, !cursor.isNull(6)))
+                if (contact.isGroup()) groups.add(GroupRow(contact, hasConversation))
             }
         }
     }
@@ -137,17 +144,16 @@ private fun readGroups(account: String, membership: GroupMembership, ids: Set<St
 
 private fun Cursor.membership(account: String): GroupMembership {
     val status = getString(2)?.toIntOrNull() ?: return GroupMembership.UNKNOWN
-    if (status < 0) return GroupMembership.UNKNOWN
+    // 最高位也是微信的有效标志。继续排除全位为 1 的异常值。
+    if (status == -1) return GroupMembership.UNKNOWN
     if (status and 2 != 0) return GroupMembership.INVALID
     val members = getString(3)?.takeIf { it.isNotBlank() } ?: return GroupMembership.UNKNOWN
     if (members.splitToSequence(';').any { it == account }) return GroupMembership.ACTIVE
 
-    // 微信按分号分隔的 memberlist 判断本人是否在群。额外校验同步写入的人数和群主，
-    // 避免名单缺失、截断或正在同步时仅因找不到本人就删会话。
+    // 退群后微信可保留旧群主。按宿主的分号分隔规则读名单，再核对人数和成员唯一性。
     val count = getString(4)?.toIntOrNull() ?: return GroupMembership.UNKNOWN
-    val owner = getString(5)?.takeIf { it.isNotBlank() } ?: return GroupMembership.UNKNOWN
-    val ids = members.split(';')
-    if (ids.size != count || owner !in ids || ids.any { member ->
+    val ids = members.trimEnd(';').split(';')
+    if (ids.size != count || ids.any { member ->
             member.isEmpty() || member.any { it.isWhitespace() || it.isISOControl() }
         }) {
         return GroupMembership.UNKNOWN
