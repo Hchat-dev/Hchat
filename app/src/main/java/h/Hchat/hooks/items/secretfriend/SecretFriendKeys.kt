@@ -16,6 +16,9 @@ object SecretFriendKeys {
     const val SF_CHAT_HISTORY_WINDOW_MS = "sf_chat_history_window_ms"
     const val DEFAULT_CHAT_HISTORY_WINDOW_MS = 1500
     const val SF_HIDDEN_VIBRATE = "sf_hidden_vibrate"
+    const val SF_ENABLE_CHAT_COMMANDS = "sf_enable_chat_commands"
+    const val SF_SHAKE_HIDE = "sf_shake_hide"
+    const val SF_BOLD_TITLE = "sf_bold_title"
 
     fun sfSurface(name: String): String = "sf_s_$name"
 }

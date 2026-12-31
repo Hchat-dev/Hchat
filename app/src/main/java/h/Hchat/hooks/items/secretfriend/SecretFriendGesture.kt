@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.app.Activity
 import android.app.AlertDialog
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -13,6 +17,7 @@ import android.view.View
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import android.graphics.Typeface
 import h.Hchat.hooks.core.MethodHook
 import h.Hchat.utils.KavaReflector
 import java.lang.ref.WeakReference
@@ -47,6 +52,37 @@ object SecretFriendGesture {
     private var tapCount = 0
     private var lastTapAt = 0L
     private var lastEventTime = -1L
+    private var lastShakeAt = 0L
+    private var shakeManager: SensorManager? = null
+    private var shakeRegistered = false
+    private var boldTitleRef: WeakReference<TextView>? = null
+    private var boldOriginalTypeface: Typeface? = null
+    private var boldToken = 0L
+
+    private val shakeListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (!SecretFriendState.masterOn() || !SecretFriendState.isTemporarilyShown()) {
+                setShakeListener(false)
+                return
+            }
+            if (!SecretFriendPrefs.getBool(SecretFriendKeys.SF_SHAKE_HIDE, false)) return
+            val x = event.values.getOrNull(0) ?: 0f
+            val y = event.values.getOrNull(1) ?: 0f
+            val z = event.values.getOrNull(2) ?: 0f
+            val g = kotlin.math.sqrt(x * x + y * y + z * z) / SensorManager.GRAVITY_EARTH
+            if (g < 2.2f) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastShakeAt < 800L) return
+            lastShakeAt = now
+            SecretFriendState.hideNow()
+            setShakeListener(false)
+            SecretFriendRuntime.refreshHome(classLoader)
+            SecretFriendChatHistory.refresh()
+            SecretFriendLog.i("$TAG: 摇一摇恢复隐藏")
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
 
     @Synchronized
     fun install(cl: ClassLoader): String {
@@ -164,11 +200,13 @@ object SecretFriendGesture {
         }
         if (SecretFriendState.isTemporarilyShown()) {
             SecretFriendState.hideNow()
+            setShakeListener(false)
             SecretFriendLog.i("$TAG: 恢复隐藏")
         } else {
             val showAction = {
                 val minutes = SecretFriendPrefs.getInt(SecretFriendKeys.SF_SHOW_MINUTES, 10).coerceIn(1, 24 * 60)
                 SecretFriendState.showFor(minutes)
+                setShakeListener(true)
                 SecretFriendLog.i("$TAG: 临时显示 $minutes 分钟")
                 SecretFriendRuntime.refreshHome(classLoader)
                 SecretFriendChatHistory.refresh()
@@ -214,5 +252,43 @@ object SecretFriendGesture {
             current = current.baseContext
         }
         return null
+    }
+
+    private fun setShakeListener(active: Boolean) {
+        if (!active) {
+            if (shakeRegistered) {
+                runCatching { shakeManager?.unregisterListener(shakeListener) }
+            }
+            shakeRegistered = false
+            return
+        }
+        if (shakeRegistered) return
+        val context = SecretFriendRuntime.context() ?: return
+        val manager = runCatching {
+            context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        }.getOrNull() ?: return
+        val sensor = runCatching { manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) }.getOrNull() ?: return
+        shakeRegistered = runCatching {
+            manager.registerListener(shakeListener, sensor, SensorManager.SENSOR_DELAY_UI)
+        }.getOrDefault(false)
+        if (shakeRegistered) shakeManager = manager
+    }
+
+    fun flashBoldTitle(durationMs: Long = 6000L) {
+        main.post {
+            val title = titleRef?.get() ?: return@post
+            if (boldTitleRef?.get() !== title) {
+                boldTitleRef = WeakReference(title)
+                boldOriginalTypeface = title.typeface
+            }
+            title.typeface = Typeface.DEFAULT_BOLD
+            val token = ++boldToken
+            main.postDelayed({
+                if (token != boldToken) return@postDelayed
+                boldTitleRef?.get()?.typeface = boldOriginalTypeface
+                boldTitleRef = null
+                boldOriginalTypeface = null
+            }, durationMs)
+        }
     }
 }

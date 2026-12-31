@@ -66,6 +66,7 @@ class SecretFriendFeature : BaseFeature() {
                 SecretFriendChatHistory.onChatPageChanged(event)
             }
         )
+        SecretFriendCommands.install(context)
 
         if (channels == 0) {
             logError("密友功能所有通道都未安装", null)
@@ -74,6 +75,7 @@ class SecretFriendFeature : BaseFeature() {
 
     override fun onFeatureDestroy(context: FeatureContext) {
         SecretFriendChatHistory.destroy()
+        SecretFriendCommands.destroy()
     }
 
     companion object {

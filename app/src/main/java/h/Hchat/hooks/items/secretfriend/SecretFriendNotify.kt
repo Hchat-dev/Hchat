@@ -113,6 +113,9 @@ object SecretFriendNotify {
                     if (s in hidden) {
                         param.result = null
                         maybeVibrate()
+                        if (SecretFriendPrefs.getBool(SecretFriendKeys.SF_BOLD_TITLE, false)) {
+                            SecretFriendGesture.flashBoldTitle()
+                        }
                         SecretFriendLog.i("$TAG: 已抑制通知 ${param.method.name} talker=${s.take(24)}")
                         return
                     }

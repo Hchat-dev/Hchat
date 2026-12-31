@@ -392,6 +392,14 @@ private fun SecretFriendReminderPage(context: Context, onBack: () -> Unit) {
                     "密友来消息时触发一次短震动提醒，不影响其它消息通知",
                     false
                 )
+                InsetDivider()
+                SwitchRow(
+                    sp,
+                    SecretFriendKeys.SF_BOLD_TITLE,
+                    "密友消息顶部加粗",
+                    "密友来消息时让首页顶部微信标题短暂加粗提示",
+                    false
+                )
             }
         }
         item {
@@ -441,6 +449,35 @@ private fun SecretFriendQuickPage(context: Context, onBack: () -> Unit) {
                 ) {
                     showDurationDialog = true
                 }
+                InsetDivider()
+                SwitchRow(
+                    sp,
+                    SecretFriendKeys.SF_SHAKE_HIDE,
+                    "摇一摇恢复隐藏",
+                    "临时显示后摇一摇手机立即恢复隐藏",
+                    false
+                )
+            }
+        }
+        item { SmallTitle(text = "聊天输入框口令") }
+        item {
+            SettingsCard {
+                SwitchRow(
+                    sp,
+                    SecretFriendKeys.SF_ENABLE_CHAT_COMMANDS,
+                    "聊天输入框口令监听",
+                    "发送口令后由 Hchat 拦截执行，不把口令发送到聊天；关闭时按普通文字发送",
+                    false
+                )
+            }
+        }
+        item {
+            SettingsCard {
+                InfoRow("可用口令", "#add 加入名单 · #del 移出名单")
+                InsetDivider()
+                InfoRow("聊天记录", "#hide 隐藏当前聊天记录 · #show 临时显示")
+                InsetDivider()
+                InfoRow("微信 ID", "#copyId 复制当前会话 ID")
             }
         }
         item { SmallTitle(text = "解除密码") }

@@ -54,6 +54,24 @@ internal object SecretFriendChatHistory {
         if (talker.isNotBlank()) attachIfNeeded(talker, attachGeneration, 0)
     }
 
+    /** 输入框 #hide：立即重新隐藏当前聊天页。 */
+    fun hideCurrentChat() {
+        val activity = WeChatApis.currentActivity()?.currentActivity() ?: return
+        val talker = WeChatApis.chatPage()?.currentTalker().orEmpty()
+        if (!isChattingActivity(activity) || talker.isBlank()) return
+        revealedActivityRef = null
+        pendingTalker = talker
+        attachGeneration++
+        attachIfNeeded(talker, attachGeneration, 0)
+    }
+
+    /** 输入框 #show：仅解除当前聊天页的遮罩。 */
+    fun showCurrentChat() {
+        val activity = WeChatApis.currentActivity()?.currentActivity() ?: return
+        revealedActivityRef = WeakReference(activity)
+        removeOverlay()
+    }
+
     fun destroy() {
         attachGeneration++
         pendingTalker = ""
