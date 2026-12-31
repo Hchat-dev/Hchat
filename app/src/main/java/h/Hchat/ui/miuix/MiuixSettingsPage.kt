@@ -441,8 +441,8 @@ import h.Hchat.hooks.items.quickmoments.QuickMomentsFeature
 import h.Hchat.hooks.items.quickmoments.QuickMomentsSettings
 import h.Hchat.hooks.items.quickread.QuickMarkReadFeature
 import h.Hchat.hooks.items.quickread.QuickMarkReadSettings
-import h.Hchat.hooks.items.quickterminate.QuickTerminateFeature
-import h.Hchat.hooks.items.quickterminate.QuickTerminateSettings
+import h.Hchat.hooks.items.quickrestart.QuickRestartFeature
+import h.Hchat.hooks.items.quickrestart.QuickRestartSettings
 import h.Hchat.hooks.items.articleads.RemoveArticleAdsFeature
 import h.Hchat.hooks.items.realtail.RealNameTailFeature
 import h.Hchat.hooks.items.realtail.RealNameTailSettings
@@ -3334,7 +3334,7 @@ internal fun practicalFeatureGroups(
                 QuickContactEditFeature.ID,
                 QuickGroupChatLabelFeature.ID,
                 QuickMomentsFeature.ID,
-                QuickTerminateFeature.ID,
+                QuickRestartFeature.ID,
                 HideChatMenuFeature.ID
             )
         ),
@@ -4157,7 +4157,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         ProfileIdFeature.ID -> listOf("显示ID", "好友ID", "群聊ID", "wxid", "复制ID", "资料页ID")
         QuickContactEditFeature.ID -> listOf("快捷设置备注和标签", "好友备注", "好友标签", "新建标签", "会话长按菜单", "朋友圈头像")
         QuickMomentsFeature.ID -> listOf("快捷查看朋友圈", "朋友圈", "会话长按菜单", "个人朋友圈", "聊天分组", "自己", "企业微信联系人")
-        QuickTerminateFeature.ID -> listOf("快捷终止", "结束微信", "终止微信", "加号菜单", "关闭微信")
+        QuickRestartFeature.ID -> listOf("快捷重启", "重启微信", "重新打开微信", "加号菜单", "快捷终止")
         HideChatMenuFeature.ID -> listOf("隐藏聊天菜单", "长按菜单", "隐藏菜单项", "提醒", "搜一搜", "收藏")
         WeChatKeepAliveFeature.ID -> listOf("微信保活", "常驻通知", "WakeLock", "Root保活", "保活服务")
         WeChatTabletFeature.ID -> listOf("平板模式", "Pad模式", "设备登录", "多设备登录", "登录为平板")
@@ -4811,7 +4811,7 @@ internal fun FeatureSettingsPage(
         QuickContactEditFeature.ID -> QuickContactEditMiuixPage(context, provider, onBack)
         QuickGroupChatLabelFeature.ID -> QuickGroupChatLabelMiuixPage(context, provider, onBack)
         QuickMomentsFeature.ID -> QuickMomentsMiuixPage(context, provider, onBack)
-        QuickTerminateFeature.ID -> QuickTerminateMiuixPage(context, provider, onBack)
+        QuickRestartFeature.ID -> QuickRestartMiuixPage(context, provider, onBack)
         HideChatMenuFeature.ID -> HideChatMenuMiuixPage(context, provider, onBack)
         MessageAffixFeature.ID -> MessageAffixMiuixPage(context, provider, onBack)
         TypingReportBlockFeature.ID -> TypingReportBlockMiuixPage(context, provider, onBack)
@@ -5792,12 +5792,12 @@ internal fun QuickMomentsMiuixPage(
 }
 
 @Composable
-internal fun QuickTerminateMiuixPage(
+internal fun QuickRestartMiuixPage(
     context: Context,
     provider: FeatureSettingsProvider,
     onBack: () -> Unit
 ) {
-    val sp = remember { HchatStorage.preferences(context, QuickTerminateSettings.PREFS_NAME) }
+    val sp = remember { HchatStorage.preferences(context, QuickRestartSettings.PREFS_NAME) }
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
 
@@ -5820,10 +5820,10 @@ internal fun QuickTerminateMiuixPage(
                 SettingsCard {
                     SwitchRow(
                         sp,
-                        QuickTerminateSettings.KEY_ENABLE,
-                        "快捷终止",
-                        "在微信右上角加号菜单中添加快捷终止，重启微信后生效",
-                        QuickTerminateSettings.DEFAULT_ENABLE
+                        QuickRestartSettings.KEY_ENABLE,
+                        "快捷重启",
+                        "在微信右上角加号菜单添加快捷重启，点击后退出并重新打开微信。开启后需手动重启一次微信。",
+                        QuickRestartSettings.DEFAULT_ENABLE
                     )
                 }
             }

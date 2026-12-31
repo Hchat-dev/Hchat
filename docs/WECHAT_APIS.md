@@ -24,18 +24,18 @@ WeChatApis.payment()
 
 新版微信设置入口通过 `SettingLocation(parentGroup, frontItem)` 排序时，不能让两个入口共用同一个 `frontItem`。如果 `SettingGroupPersonalInfo` 已经被 WeKit 或其它模块挂到自定义入口之后，Hchat 要接到这个当前前置类之后，再把 `SettingGroupPersonalInfo` 接到 Hchat 之后，避免设置项链路分叉导致入口或微信原生设置项消失。
 
-右上角加号菜单必须动态定位 `MicroMsg.PlusSubMenuHelper`，通过 `SparseArray` 菜单数据和 `onItemClick(AdapterView, View, int, long)` 统一追加、识别和分发 Hchat 设置入口、全部已读及快捷终止。不要写死 `of/rg`、`lf/og`、`mf/pg` 这类混淆类名，也不要为单个菜单动作重复安装另一套 Hook。
+右上角加号菜单必须动态定位 `MicroMsg.PlusSubMenuHelper`，通过 `SparseArray` 菜单数据和 `onItemClick(AdapterView, View, int, long)` 统一追加、识别和分发 Hchat 设置入口、全部已读及快捷重启。不要写死 `of/rg`、`lf/og`、`mf/pg` 这类混淆类名，也不要为单个菜单动作重复安装另一套 Hook。
 长按右上角加号入口只绑定 `HomeUI$PlusActionView.h()` 返回的真实按钮 `View`，不再安装 `View.setOnClickListener`、`dispatchTouchEvent` 或 `performLongClick` 兜底 Hook。
 
 已横向确认常用版本的 PlusSubMenuHelper 结构稳定：8.0.49=`com.tencent.mm.ui.of`、8.0.58=`com.tencent.mm.ui.ig`、8.0.66=`com.tencent.mm.ui.gg`、8.0.68=`com.tencent.mm.ui.hg`、8.0.72=`com.tencent.mm.ui.sg`、8.0.74/8.0.76=`com.tencent.mm.ui.rg`。这些类都持有 `SparseArray` 菜单数据、`Context`、返回 `BaseAdapter` 的无参方法，以及 `onItemClick(AdapterView, View, int, long)`。七个版本的 adapter 都按 `SparseArray.get(position)` 读取 wrapper，因此菜单 key 必须按最终显示顺序重建为连续的 `0..size-1`；不能使用负 key，也不能在插件移除或重载后保留位置空洞。
 
-加号菜单项不要把模块 `R.drawable` 直接传给微信菜单 item。当前实现追加菜单项时 icon resource id 固定为 `0`，再 hook 菜单 adapter 的 `getView(...)`，按模块菜单 ID 替换行内 `ImageView`：设置入口和全部已读使用透明底白色线性 `H` 自绘图标，快捷终止使用白色 `android.R.drawable.ic_lock_power_off` 电源图标。
+加号菜单项不要把模块 `R.drawable` 直接传给微信菜单 item。当前实现追加菜单项时 icon resource id 固定为 `0`，再 hook 菜单 adapter 的 `getView(...)`，按模块菜单 ID 替换行内 `ImageView`：设置入口和全部已读使用透明底白色线性 `H` 自绘图标，快捷重启使用白色 `android.R.drawable.ic_menu_rotate` 旋转图标。
 
 8.0.58、8.0.66、8.0.68 的 `PlusSubMenuHelper.d()` 会先填充 `SparseArray` 菜单数据再调用父类显示逻辑；8.0.74 的 `SubMenuHelperBase` 还会在父类构造阶段提前调用 `b()` 创建并缓存 adapter。入口不能只依赖 adapter 方法 hook，必须同时在子类填充方法执行后、父类显示方法执行前都尝试追加一次。
 
 规则：
 
-- 不要从功能代码启动模块 app 的 Activity。
+- 功能设置页统一在微信进程内打开。快捷重启的过渡页运行在 Hchat app 进程，用于在微信主进程退出后重新打开微信。
 - 不要用 `Dialog` / `AlertDialog` / feature-local floating view 做功能设置页；当前唯一例外是脚本插件 README 说明窗口，它只是轻量文档弹窗，不承载配置流程。
 - 不要在 `FeatureSettingsProvider` 里恢复 `showDetail(Context)`；Provider 只提供 `featureId/title/subtitle/category` 元信息。
 - 新增功能设置页要接入 `MiuixSettingsPage.FeatureSettingsPage(...)` 的 `featureId()` 分支。

@@ -405,8 +405,8 @@ import h.Hchat.hooks.items.quickmoments.QuickMomentsFeature
 import h.Hchat.hooks.items.quickmoments.QuickMomentsSettings
 import h.Hchat.hooks.items.quickread.QuickMarkReadFeature
 import h.Hchat.hooks.items.quickread.QuickMarkReadSettings
-import h.Hchat.hooks.items.quickterminate.QuickTerminateFeature
-import h.Hchat.hooks.items.quickterminate.QuickTerminateSettings
+import h.Hchat.hooks.items.quickrestart.QuickRestartFeature
+import h.Hchat.hooks.items.quickrestart.QuickRestartSettings
 import h.Hchat.hooks.items.realtail.RealNameTailFeature
 import h.Hchat.hooks.items.realtail.RealNameTailSettings
 import h.Hchat.hooks.items.realtail.RealNameTailStore
