@@ -18,6 +18,7 @@ import android.view.ViewGroup
 import android.view.ViewParent
 import android.widget.TextView
 import androidx.core.graphics.PathParser
+import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.core.MethodHook
@@ -64,10 +65,22 @@ internal object AntiRecallBadgeRuntime {
         val isSelf: Boolean
     )
 
+    private data class MessageAccessor(
+        val talker: Field?,
+        val svrId: Field?,
+        val msgId: Field?,
+        val isSelf: Field?
+    )
+
     private val boundMessages = Collections.synchronizedMap(WeakHashMap<View, BoundMessage>())
+    private val pendingBindings = Collections.synchronizedMap(WeakHashMap<View, Any>())
     private val badges = Collections.synchronizedMap(WeakHashMap<View, RecallBadgeDrawable>())
     private val fieldCache = Collections.synchronizedMap(WeakHashMap<Class<*>, List<Field>>())
     private val holderMainContainerCache = Collections.synchronizedMap(WeakHashMap<Class<*>, Method>())
+    private val nativeMessageClassCache = Collections.synchronizedMap(WeakHashMap<Class<*>, Boolean>())
+    private val messageAccessorCache = Collections.synchronizedMap(WeakHashMap<Class<*>, MessageAccessor>())
+    @Volatile private var recalledRecordsCache: Set<String>? = null
+    @Volatile private var recalledTalkersCache: Set<String> = emptySet()
     @Volatile private var installed = false
 
     @Synchronized
@@ -120,6 +133,7 @@ internal object AntiRecallBadgeRuntime {
             }
         }
         prefs.edit().putStringSet(KEY_RECALLED_RECORDS, existing).apply()
+        installRecalledCache(existing)
         refreshBoundViews(context, keys)
     }
 
@@ -129,6 +143,7 @@ internal object AntiRecallBadgeRuntime {
             (row as? ViewGroup)?.let { badge.remove(it) }
         }
         synchronized(badges) { badges.clear() }
+        synchronized(pendingBindings) { pendingBindings.clear() }
     }
 
     /** 切换徽标类型/颜色或提示方式后，立即刷新当前会话里已经绑定的消息行。 */
@@ -155,19 +170,40 @@ internal object AntiRecallBadgeRuntime {
         val row = findRootView(holder) as? ViewGroup ?: return
         // 回收复用时先移除旧消息的覆盖层和临时底部 padding。
         clearBadge(row)
+        val hostContext = context.hostContext()
+        if (!isBadgeMode(hostContext)) {
+            // 未开启气泡徽标模式时不要在每条消息绑定/列表滚动时解析反射对象。
+            boundMessages.remove(row)
+            pendingBindings.remove(row)
+            return
+        }
+        val source = args.getOrNull(1)
+        val records = recalledRecords(hostContext)
+        val currentTalker = if (records.isEmpty()) "" else {
+            runCatching { WeChatApis.chatPage()?.currentTalker() }.getOrNull().orEmpty()
+        }
+        if (records.isEmpty() || (currentTalker.isNotBlank() && currentTalker !in recalledTalkersCache)) {
+            // 当前会话没有撤回记录时，列表滚动只需记录原始绑定对象，等真正撤回时再解析。
+            boundMessages.remove(row)
+            if (source != null) pendingBindings[row] = source else pendingBindings.remove(row)
+            return
+        }
+        pendingBindings.remove(row)
         val bound = resolveNativeMessage(args.getOrNull(1))
             ?: resolveMessageFromAdapter(param.thisObject, args)
         if (bound == null) {
             boundMessages.remove(row)
             return
         }
-        val talker = readString(bound, "getTalker", "field_talker", "talker")
-        val msgSvrId = readLong(bound, "getMsgSvrId", "field_msgSvrId", "msgSvrId") ?: 0L
-        val msgId = readLong(bound, "getMsgId", "field_msgId", "msgId") ?: 0L
-        val isSelf = (readLong(bound, "getIsSend", "field_isSend", "isSend") ?: 0L) != 0L
+        val accessor = messageAccessor(bound.javaClass)
+        val talker = (readBoundField(accessor.talker, bound) as? String).orEmpty()
+            .ifBlank { readString(bound, "getTalker", "field_talker", "talker") }
+        val msgSvrId = (readBoundField(accessor.svrId, bound) as? Number)?.toLong() ?: 0L
+        val msgId = (readBoundField(accessor.msgId, bound) as? Number)?.toLong() ?: 0L
+        val isSelf = ((readBoundField(accessor.isSelf, bound) as? Number)?.toLong() ?: 0L) != 0L
         val message = BoundMessage(talker, msgSvrId, msgId, isSelf)
         boundMessages[row] = message
-        if (!isBadgeMode(context.hostContext()) || !isRecalled(context.hostContext(), message)) return
+        if (!isRecalled(hostContext, message)) return
         applyBadge(row, message)
     }
 
@@ -178,6 +214,31 @@ internal object AntiRecallBadgeRuntime {
         snapshot.forEach { (view, message) ->
             if (!isBadgeMode(context)) return@forEach
             if (!isRecalled(context, message)) return@forEach
+            view.post {
+                val current = boundMessages[view]
+                if (current == message && isBadgeMode(context) && isRecalled(context, current)) {
+                    (view as? ViewGroup)?.let { applyBadge(it, current) }
+                }
+            }
+        }
+        val pending = synchronized(pendingBindings) {
+            pendingBindings.entries.map { it.key to it.value }
+        }
+        pending.forEach { (view, source) ->
+            if (!isBadgeMode(context)) return@forEach
+            val bound = resolveNativeMessage(source) ?: return@forEach
+            val accessor = messageAccessor(bound.javaClass)
+            val talker = (readBoundField(accessor.talker, bound) as? String).orEmpty()
+                .ifBlank { readString(bound, "getTalker", "field_talker", "talker") }
+            val message = BoundMessage(
+                talker,
+                (readBoundField(accessor.svrId, bound) as? Number)?.toLong() ?: 0L,
+                (readBoundField(accessor.msgId, bound) as? Number)?.toLong() ?: 0L,
+                ((readBoundField(accessor.isSelf, bound) as? Number)?.toLong() ?: 0L) != 0L
+            )
+            if (!isRecalled(context, message)) return@forEach
+            pendingBindings.remove(view)
+            boundMessages[view] = message
             view.post {
                 val current = boundMessages[view]
                 if (current == message && isBadgeMode(context) && isRecalled(context, current)) {
@@ -223,9 +284,45 @@ internal object AntiRecallBadgeRuntime {
     }
 
     private fun isRecalled(context: Context, message: BoundMessage): Boolean {
-        val records = prefs(context).getStringSet(KEY_RECALLED_RECORDS, emptySet()).orEmpty()
+        val records = recalledRecords(context)
         return (message.msgSvrId > 0L && serverKey(message.talker, message.msgSvrId) in records) ||
             (message.msgId > 0L && localKey(message.talker, message.msgId) in records)
+    }
+
+    private fun recalledRecords(context: Context): Set<String> {
+        recalledRecordsCache?.let { return it }
+        val loaded = prefs(context).getStringSet(KEY_RECALLED_RECORDS, emptySet()).orEmpty().toSet()
+        return installRecalledCache(loaded)
+    }
+
+    private fun installRecalledCache(records: Set<String>): Set<String> {
+        recalledRecordsCache = records
+        recalledTalkersCache = buildSet {
+            records.forEach { key ->
+                if (key.length > 2 && key[1] == '|') {
+                    val separator = key.indexOf(RECORD_SEPARATOR, 2)
+                    if (separator > 2) add(key.substring(2, separator))
+                }
+            }
+        }
+        return records
+    }
+
+    private fun messageAccessor(clazz: Class<*>): MessageAccessor {
+        messageAccessorCache[clazz]?.let { return it }
+        val accessor = MessageAccessor(
+            talker = KavaReflector.findFieldRecursive(clazz, "field_talker"),
+            svrId = KavaReflector.findFieldRecursive(clazz, "field_msgSvrId"),
+            msgId = KavaReflector.findFieldRecursive(clazz, "field_msgId"),
+            isSelf = KavaReflector.findFieldRecursive(clazz, "field_isSend")
+        )
+        messageAccessorCache[clazz] = accessor
+        return accessor
+    }
+
+    private fun readBoundField(field: Field?, source: Any): Any? {
+        if (field == null) return null
+        return runCatching { KavaReflector.readField(field, source) }.getOrNull()
     }
 
     private fun isEnabled(context: Context): Boolean =
@@ -462,10 +559,15 @@ internal object AntiRecallBadgeRuntime {
         return null
     }
 
-    private fun isLikelyNativeMessage(value: Any): Boolean =
-        KavaReflector.findFieldRecursive(value.javaClass, "field_msgId") != null &&
-            KavaReflector.findFieldRecursive(value.javaClass, "field_msgSvrId") != null &&
-            KavaReflector.findFieldRecursive(value.javaClass, "field_type") != null
+    private fun isLikelyNativeMessage(value: Any): Boolean {
+        val clazz = value.javaClass
+        nativeMessageClassCache[clazz]?.let { return it }
+        val result = KavaReflector.findFieldRecursive(clazz, "field_msgId") != null &&
+            KavaReflector.findFieldRecursive(clazz, "field_msgSvrId") != null &&
+            KavaReflector.findFieldRecursive(clazz, "field_type") != null
+        nativeMessageClassCache[clazz] = result
+        return result
+    }
 
     private fun messageId(source: Any): Long =
         readLong(source, "getMsgId", "field_msgId", "msgId")
