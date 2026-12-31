@@ -59,14 +59,19 @@ class SecretFriendFeature : BaseFeature() {
         runCatching { SecretFriendMoments.install(classLoader) }
             .onSuccess { channels++ }
             .onFailure { logError("密友朋友圈时间线过滤安装失败", it) }
+        runCatching { SecretFriendAtSomeone.install(classLoader) }
+            .onSuccess { channels++ }
+            .onFailure { logError("群聊 @ 成员选择器过滤安装失败", it) }
 
         // 隐藏聊天记录通过显式配置只给密友聊天页挂 Hchat 自己的隐私遮罩，不修改消息数据。
         trackSubscription(
             WeChatApis.chatPage()?.subscribe { event ->
                 SecretFriendChatHistory.onChatPageChanged(event)
+                SecretFriendUiFilter.onChatPageChanged(event.isEnter)
             }
         )
         SecretFriendCommands.install(context)
+        SecretFriendUiFilter.install(classLoader)
 
         if (channels == 0) {
             logError("密友功能所有通道都未安装", null)
@@ -76,6 +81,7 @@ class SecretFriendFeature : BaseFeature() {
     override fun onFeatureDestroy(context: FeatureContext) {
         SecretFriendChatHistory.destroy()
         SecretFriendCommands.destroy()
+        SecretFriendUiFilter.destroy()
     }
 
     companion object {

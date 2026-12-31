@@ -158,7 +158,7 @@ private fun SecretFriendRootPage(
                     if (SecretFriendState.isTemporarilyShown()) "立即恢复隐藏"
                     else "临时全部显示 $showMinutes 分钟",
                     if (SecretFriendState.isTemporarilyShown()) "点击这里或使用快捷手势恢复隐藏"
-                    else "到点自动恢复隐藏；期间会话、通讯录、搜索、聊天记录全部可见"
+                    else "到点自动恢复隐藏；期间会话、通讯录和搜索可见，聊天记录仍按独立设置隐藏"
                 ) {
                     if (SecretFriendState.isTemporarilyShown()) {
                         SecretFriendState.hideNow()
@@ -263,6 +263,14 @@ private fun SecretFriendCorePage(
                     "在群聊 @ 选择器隐藏密友",
                     "隐藏群聊 @ 成员选择器和共同群聊列表中的密友",
                     SecretFriendState.Surface.defaultOf(SecretFriendState.Surface.AT_PICKER)
+                )
+                InsetDivider()
+                SwitchRow(
+                    sp,
+                    SecretFriendKeys.sfSurface(SecretFriendState.Surface.SHARE_SELECT),
+                    "隐藏分享选择联系人",
+                    "隐藏分享/转发时的选择聊天页和最近转发中的密友",
+                    SecretFriendState.Surface.defaultOf(SecretFriendState.Surface.SHARE_SELECT)
                 )
             }
         }
@@ -417,6 +425,7 @@ private fun SecretFriendQuickPage(context: Context, onBack: () -> Unit) {
     var showTriggerDialog by remember { mutableStateOf(false) }
     var showDurationDialog by remember { mutableStateOf(false) }
     var showPasswordDialog by remember { mutableStateOf(false) }
+    var editingCommand by remember { mutableStateOf<SecretFriendCommandSpec?>(null) }
     val clicks = remember(revision) { quickClickCount() }
     val longMs = remember(revision) { quickLongPressMs() }
     val minutes = remember(revision) { showMinutes() }
@@ -473,11 +482,15 @@ private fun SecretFriendQuickPage(context: Context, onBack: () -> Unit) {
         }
         item {
             SettingsCard {
-                InfoRow("可用口令", "#add 加入名单 · #del 移出名单")
-                InsetDivider()
-                InfoRow("聊天记录", "#hide 隐藏当前聊天记录 · #show 临时显示")
-                InsetDivider()
-                InfoRow("微信 ID", "#copyId 复制当前会话 ID")
+                SecretFriendCommandSpec.all.forEachIndexed { index, spec ->
+                    if (index > 0) InsetDivider()
+                    ActionRow(
+                        spec.title,
+                        commandValue(spec)
+                    ) {
+                        editingCommand = spec
+                    }
+                }
             }
         }
         item { SmallTitle(text = "解除密码") }
@@ -494,7 +507,7 @@ private fun SecretFriendQuickPage(context: Context, onBack: () -> Unit) {
         }
         item {
             Text(
-                "临时显示期间，会话、通讯录、搜索和密友聊天记录临时恢复可见；到点后自动重新隐藏。",
+                "临时显示期间，会话、通讯录和搜索临时恢复可见；密友聊天记录仍按独立设置隐藏，需要连续点击聊天页遮罩查看。",
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
@@ -540,6 +553,19 @@ private fun SecretFriendQuickPage(context: Context, onBack: () -> Unit) {
                 sp.edit().putString(SecretFriendKeys.SF_QUICK_PASSWORD, value).apply()
                 revision++
                 showPasswordDialog = false
+            }
+        )
+    }
+    editingCommand?.let { spec ->
+        SecretFriendCommandDialog(
+            title = spec.title,
+            initial = commandValue(spec),
+            default = spec.defaultValue,
+            onDismiss = { editingCommand = null },
+            onSave = { value ->
+                sp.edit().putString(spec.key, value.ifBlank { spec.defaultValue }).apply()
+                revision++
+                editingCommand = null
             }
         )
     }
@@ -800,6 +826,85 @@ private fun SecretFriendPasswordDialog(
 }
 
 @Composable
+private fun SecretFriendCommandDialog(
+    title: String,
+    initial: String,
+    default: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var text by remember { mutableStateOf(initial) }
+    WindowDialog(
+        show = true,
+        title = "自定义$title",
+        onDismissRequest = onDismiss,
+        content = {
+            Column {
+                InputRow(
+                    title = title,
+                    summary = "输入发送后由 Hchat 拦截的文本，留空保存恢复默认 $default",
+                    value = text,
+                    onValueChange = { text = it.replace("\n", "").take(32) }
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TextButton(
+                        text = "取消",
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.textButtonColorsPrimary()
+                    )
+                    TextButton(
+                        text = "保存",
+                        onClick = { onSave(text.trim()) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.textButtonColorsPrimary()
+                    )
+                }
+            }
+        }
+    )
+}
+
+private data class SecretFriendCommandSpec(
+    val key: String,
+    val title: String,
+    val defaultValue: String
+) {
+    companion object {
+        val all = listOf(
+            SecretFriendCommandSpec(
+                SecretFriendKeys.SF_COMMAND_ADD,
+                "加入密友口令",
+                SecretFriendKeys.DEFAULT_COMMAND_ADD
+            ),
+            SecretFriendCommandSpec(
+                SecretFriendKeys.SF_COMMAND_DEL,
+                "移出密友口令",
+                SecretFriendKeys.DEFAULT_COMMAND_DEL
+            ),
+            SecretFriendCommandSpec(
+                SecretFriendKeys.SF_COMMAND_HIDE,
+                "隐藏聊天记录口令",
+                SecretFriendKeys.DEFAULT_COMMAND_HIDE
+            ),
+            SecretFriendCommandSpec(
+                SecretFriendKeys.SF_COMMAND_SHOW,
+                "显示聊天记录口令",
+                SecretFriendKeys.DEFAULT_COMMAND_SHOW
+            ),
+            SecretFriendCommandSpec(
+                SecretFriendKeys.SF_COMMAND_COPY_ID,
+                "复制会话 ID 口令",
+                SecretFriendKeys.DEFAULT_COMMAND_COPY_ID
+            )
+        )
+    }
+}
+
+@Composable
 private fun SecretFriendConfirmDialog(
     title: String,
     message: String,
@@ -871,3 +976,7 @@ private fun chatHistoryWindowMs(): Int = SecretFriendPrefs.getInt(
     SecretFriendKeys.SF_CHAT_HISTORY_WINDOW_MS,
     SecretFriendKeys.DEFAULT_CHAT_HISTORY_WINDOW_MS
 ).coerceIn(300, 5000)
+
+private fun commandValue(spec: SecretFriendCommandSpec): String =
+    SecretFriendPrefs.getString(spec.key, spec.defaultValue)
+        .orEmpty().trim().ifBlank { spec.defaultValue }

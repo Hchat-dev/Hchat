@@ -41,6 +41,7 @@ object SecretFriendState {
         const val CALL = "call"
         const val CHAT_HISTORY = "chat_history"
         const val AT_PICKER = "at_picker"
+        const val SHARE_SELECT = "share_select"
 
         /** 设置页顺序 + 中文名 + 默认值（与 [defaultOn] 必须成对一致） */
         val all: List<Triple<String, String, Boolean>> = listOf(
@@ -57,6 +58,7 @@ object SecretFriendState {
             Triple(CALL, "拦截语音/视频通话", true),
             Triple(CHAT_HISTORY, "隐藏聊天记录", false),
             Triple(AT_PICKER, "群聊 @ 成员隐藏", true),
+            Triple(SHARE_SELECT, "隐藏分享选择联系人", true),
         )
 
         /** 总闸关闭时一律 false */
@@ -194,6 +196,10 @@ object SecretFriendState {
         if (isTemporarilyShown()) return false
         return id in hidden()
     }
+
+    /** 是否在密友名单中（不看临时显示）；聊天记录遮罩使用这个判断，临时显示不应自动解除记录隐藏。 */
+    fun isInHiddenList(id: String?): Boolean =
+        !id.isNullOrBlank() && id in hidden()
 
     /** 当前是否「有名单 + 总闸开 + 不在临时显示」——hook 里的快速闸门 */
     fun active(): Boolean = masterOn() && !isTemporarilyShown() && hidden().isNotEmpty()

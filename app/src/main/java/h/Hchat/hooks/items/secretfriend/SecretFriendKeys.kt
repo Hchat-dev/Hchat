@@ -19,6 +19,16 @@ object SecretFriendKeys {
     const val SF_ENABLE_CHAT_COMMANDS = "sf_enable_chat_commands"
     const val SF_SHAKE_HIDE = "sf_shake_hide"
     const val SF_BOLD_TITLE = "sf_bold_title"
+    const val SF_COMMAND_ADD = "sf_command_add"
+    const val SF_COMMAND_DEL = "sf_command_del"
+    const val SF_COMMAND_HIDE = "sf_command_hide"
+    const val SF_COMMAND_SHOW = "sf_command_show"
+    const val SF_COMMAND_COPY_ID = "sf_command_copy_id"
+    const val DEFAULT_COMMAND_ADD = "#hchat-add"
+    const val DEFAULT_COMMAND_DEL = "#hchat-del"
+    const val DEFAULT_COMMAND_HIDE = "#hchat-hide"
+    const val DEFAULT_COMMAND_SHOW = "#hchat-show"
+    const val DEFAULT_COMMAND_COPY_ID = "#hchat-id"
 
     fun sfSurface(name: String): String = "sf_s_$name"
 }

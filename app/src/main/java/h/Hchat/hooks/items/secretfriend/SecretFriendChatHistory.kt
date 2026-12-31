@@ -58,7 +58,7 @@ internal object SecretFriendChatHistory {
     fun hideCurrentChat() {
         val activity = WeChatApis.currentActivity()?.currentActivity() ?: return
         val talker = WeChatApis.chatPage()?.currentTalker().orEmpty()
-        if (!isChattingActivity(activity) || talker.isBlank()) return
+        if (!isChatActivity(activity, talker) || talker.isBlank()) return
         revealedActivityRef = null
         pendingTalker = talker
         attachGeneration++
@@ -82,13 +82,13 @@ internal object SecretFriendChatHistory {
     private fun attachIfNeeded(talker: String, generation: Long, attempt: Int) {
         if (generation != attachGeneration) return
         if (!SecretFriendState.surfaceOn(SecretFriendState.Surface.CHAT_HISTORY) ||
-            !SecretFriendState.isHiddenNow(talker)
+            !SecretFriendState.isInHiddenList(talker)
         ) {
             removeOverlay()
             return
         }
         val activity = WeChatApis.currentActivity()?.currentActivity()
-        if (activity == null || activity.isFinishing || activity.isDestroyed || !isChattingActivity(activity)) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed || !isChatActivity(activity, talker)) {
             // ChatPageApi 的 enter 与 currentActivity 的更新顺序不固定，短暂重试几次等待 ChattingUI 就绪。
             if (attempt < 8) {
                 main.postDelayed({ attachIfNeeded(talker, generation, attempt + 1) }, 100L)
@@ -184,9 +184,15 @@ internal object SecretFriendChatHistory {
         }
     }
 
-    private fun isChattingActivity(activity: Activity): Boolean {
+    private fun isChatActivity(activity: Activity, talker: String): Boolean {
         val name = activity.javaClass.name
-        return name.contains("ChattingUI") || name.contains(".ui.chatting.")
+        if (name.contains("ChattingUI") || name.contains(".ui.chatting.")) return true
+        // 微信 8.0.81 从首页进入单聊时 ChattingUILayout 嵌在 LauncherUI 内，不一定新建 ChattingUI Activity。
+        if (name.endsWith(".ui.LauncherUI")) {
+            val page = WeChatApis.chatPage() ?: return false
+            return page.isInChatPage() && page.currentTalker().orEmpty() == talker
+        }
+        return false
     }
 
     private fun dp(context: Context, value: Float): Int =

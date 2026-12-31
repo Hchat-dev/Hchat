@@ -32,12 +32,22 @@ internal object SecretFriendCommands {
     private fun onSendButton(text: String): Boolean {
         if (!SecretFriendPrefs.getBool(SecretFriendKeys.SF_ENABLE_CHAT_COMMANDS, false)) return false
         val command = text.trim()
-        if (command !in COMMANDS) return false
+        val addCommand = commandValue(SecretFriendKeys.SF_COMMAND_ADD, SecretFriendKeys.DEFAULT_COMMAND_ADD)
+        val delCommand = commandValue(SecretFriendKeys.SF_COMMAND_DEL, SecretFriendKeys.DEFAULT_COMMAND_DEL)
+        val hideCommand = commandValue(SecretFriendKeys.SF_COMMAND_HIDE, SecretFriendKeys.DEFAULT_COMMAND_HIDE)
+        val showCommand = commandValue(SecretFriendKeys.SF_COMMAND_SHOW, SecretFriendKeys.DEFAULT_COMMAND_SHOW)
+        val copyIdCommand = commandValue(
+            SecretFriendKeys.SF_COMMAND_COPY_ID,
+            SecretFriendKeys.DEFAULT_COMMAND_COPY_ID
+        )
+        if (command != addCommand && command != delCommand && command != hideCommand &&
+            command != showCommand && command != copyIdCommand
+        ) return false
         val talker = WeChatApis.chatPage()?.currentTalker().orEmpty().trim()
         if (talker.isBlank()) return false
         val wasHidden = talker in SecretFriendState.hidden()
         when (command) {
-            "#add" -> {
+            addCommand -> {
                 if (wasHidden) {
                     toast("当前会话已在密友名单中")
                 } else {
@@ -46,7 +56,7 @@ internal object SecretFriendCommands {
                     toast("已加入密友名单")
                 }
             }
-            "#del" -> {
+            delCommand -> {
                 if (!wasHidden) {
                     toast("当前会话不在密友名单中")
                 } else {
@@ -55,7 +65,7 @@ internal object SecretFriendCommands {
                     toast("已移出密友名单")
                 }
             }
-            "#hide" -> {
+            hideCommand -> {
                 SecretFriendPrefs.putBool(
                     SecretFriendKeys.sfSurface(SecretFriendState.Surface.CHAT_HISTORY),
                     true
@@ -63,11 +73,11 @@ internal object SecretFriendCommands {
                 SecretFriendChatHistory.hideCurrentChat()
                 toast("已隐藏当前聊天记录")
             }
-            "#show" -> {
+            showCommand -> {
                 SecretFriendChatHistory.showCurrentChat()
                 toast("已临时显示当前聊天记录")
             }
-            "#copyId" -> {
+            copyIdCommand -> {
                 val context = SecretFriendRuntime.context()
                 val clipboard = context?.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 if (clipboard == null) {
@@ -83,6 +93,9 @@ internal object SecretFriendCommands {
         return true
     }
 
+    private fun commandValue(key: String, default: String): String =
+        SecretFriendPrefs.getString(key, default).orEmpty().trim().ifBlank { default }
+
     private fun refresh() {
         SecretFriendRuntime.refreshHome(null)
         SecretFriendChatHistory.refresh()
@@ -92,6 +105,4 @@ internal object SecretFriendCommands {
         val context = SecretFriendRuntime.context() ?: return
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
-
-    private val COMMANDS = setOf("#add", "#del", "#hide", "#show", "#copyId")
 }
