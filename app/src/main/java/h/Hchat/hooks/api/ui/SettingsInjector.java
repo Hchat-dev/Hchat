@@ -1363,7 +1363,7 @@ public class SettingsInjector {
     private void applyQuickRestartIcon(View rowView) {
         ImageView imageView = findFirstImageView(rowView);
         if (imageView == null) return;
-        Drawable icon = rowView.getContext().getDrawable(android.R.drawable.ic_menu_rotate);
+        Drawable icon = rowView.getContext().getDrawable(android.R.drawable.ic_lock_power_off);
         if (icon == null) return;
         icon = icon.mutate();
         icon.setTint(Color.WHITE);

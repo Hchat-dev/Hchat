@@ -3274,7 +3274,10 @@ internal fun practicalFeatureGroups(
                 GroupChatLabelFeature.ID,
                 AtAllNotificationBlockFeature.ID,
                 GroupLeaveMonitorFeature.ID,
-                GroupRenameMonitorFeature.ID
+                GroupRenameMonitorFeature.ID,
+                AutoJoinGroupProvider.featureId(),
+                DeleteInvalidGroupsProvider.featureId(),
+                SaveGroupsProvider.featureId()
             )
         ),
         FeatureGroupEntry(

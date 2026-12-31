@@ -3,26 +3,19 @@ package h.Hchat.hooks.items.quickrestart
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.Intent
-import android.os.Binder
-import android.os.Bundle
-import android.os.IBinder
-import android.os.Parcel
-import android.os.Process
 import android.widget.Toast
-import java.util.concurrent.atomic.AtomicBoolean
-import h.Hchat.BuildConfig
+import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
+import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.utils.HLog
-
-internal const val WECHAT_PACKAGE = "com.tencent.mm"
-internal const val EXTRA_WECHAT_PROCESS = "h.Hchat.extra.WECHAT_RESTART_PROCESS"
-internal const val STOP_DESCRIPTOR = "h.Hchat.quickrestart.StopWeChat"
-internal const val TRANSACTION_STOP = IBinder.FIRST_CALL_TRANSACTION
-internal const val QUICK_RESTART_LOG_TAG = "[Hchat:QuickRestart]"
+import h.Hchat.utils.KavaReflector
+import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.matchers.MethodMatcher
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 
 class QuickRestartFeature : BaseFeature() {
     override fun featureId(): String = ID
@@ -33,7 +26,16 @@ class QuickRestartFeature : BaseFeature() {
         registerSettingsProvider(QuickRestartSettingsProvider())
     }
 
-    override fun onFeatureInstall(context: FeatureContext) = Unit
+    override fun onFeatureInstall(context: FeatureContext) {
+        if (!QuickRestartRuntime.isEnabled(context.hostContext())) return
+        DexInstallScheduler.schedule(ID, name()) {
+            QuickRestartRuntime.resolve(context)
+        }
+    }
+
+    override fun onFeatureDestroy(context: FeatureContext) {
+        QuickRestartRuntime.clear()
+    }
 
     companion object {
         // Keep existing feature and preference identifiers for upgrades.
@@ -42,6 +44,15 @@ class QuickRestartFeature : BaseFeature() {
 }
 
 object QuickRestartRuntime {
+    private const val TAG = "[Hchat:QuickRestart]"
+    private const val HELPER_ACTIVITY = "com.tencent.mm.process.KillProcessHelperActivity"
+    private const val CACHE_PREFS = "Hchat_quick_restart_dex_cache"
+    private const val CACHE_ENTRY = "native_restart.v1"
+
+    private data class RestartEntry(val method: Method, val companion: Field)
+
+    @Volatile private var restartEntry: RestartEntry? = null
+
     @JvmStatic
     fun isEnabled(context: Context?): Boolean {
         if (context == null) return false
@@ -49,12 +60,59 @@ object QuickRestartRuntime {
             .getBoolean(QuickRestartSettings.KEY_ENABLE, QuickRestartSettings.DEFAULT_ENABLE)
     }
 
+    internal fun resolve(context: FeatureContext): Boolean {
+        val host = context.hostContext()
+        val loader = context.hostClassLoader()
+        val key = DexMethodCache.runtimeKey(host, loader)
+        val prefs = DexMethodCache.prefs(host, CACHE_PREFS)
+        val helper = KavaReflector.loadClass(HELPER_ACTIVITY, loader) ?: return false
+        val cached = DexMethodCache.load(prefs, key, loader, CACHE_ENTRY)
+        val cachedEntry = cached?.let { entryFor(helper, it) }
+        if (cachedEntry != null) {
+            restartEntry = cachedEntry
+            return true
+        }
+        restartEntry = null
+        DexMethodCache.clear(prefs, key, CACHE_ENTRY)
+        val match = context.dexKitBridge().findMethod(FindMethod().apply {
+            matcher(MethodMatcher().apply {
+                usingEqStrings("MicroMsg.KillProcessHelperActivity", "killAllProcessAndRestartLauncher")
+                paramTypes("android.content.Context", "boolean")
+                returnType("void")
+            })
+        }).singleOrNull() ?: return false
+        val entry = entryFor(helper, match.getMethodInstance(loader)) ?: return false
+        DexMethodCache.save(prefs, key, CACHE_ENTRY, entry.method)
+        restartEntry = entry
+        return true
+    }
+
+    internal fun clear() {
+        restartEntry = null
+    }
+
+    private fun entryFor(helper: Class<*>, method: Method): RestartEntry? {
+        if (KavaReflector.isStatic(method) || method.returnType != Void.TYPE ||
+            !method.parameterTypes.contentEquals(arrayOf(Context::class.java, Boolean::class.javaPrimitiveType))
+        ) return null
+        val companion = KavaReflector.declaredFields(helper).singleOrNull {
+            KavaReflector.isStatic(it) && it.type == method.declaringClass
+        } ?: return null
+        return RestartEntry(method, companion)
+    }
+
     @JvmStatic
-    @Suppress("DEPRECATION")
     fun restart(context: Context) {
         if (!isEnabled(context)) return
+        val entry = restartEntry
+        val version = WeChatApis.version()?.versionName().orEmpty()
+        if (entry == null) {
+            HLog.e("$TAG 微信 $version 原生重启入口未就绪")
+            Toast.makeText(context, "微信重启入口未就绪，请稍后重试", Toast.LENGTH_SHORT).show()
+            return
+        }
         try {
-            var activityContext = context
+            var activityContext: Context? = context
             while (activityContext is ContextWrapper && activityContext !is Activity) {
                 activityContext = activityContext.baseContext
             }
@@ -63,30 +121,12 @@ object QuickRestartRuntime {
                 "找不到微信前台页面"
             }
 
-            val launchRestart = Intent().apply {
-                setClassName(BuildConfig.APPLICATION_ID, WeChatRestartActivity::class.java.name)
-                putExtras(Bundle().apply { putBinder(EXTRA_WECHAT_PROCESS, StopWeChatBinder()) })
-            }
-            activity.startActivityForResult(launchRestart, RESTART_REQUEST_CODE)
+            val receiver = checkNotNull(KavaReflector.readField(entry.companion, receiver = null))
+            // The second parameter controls WeChat's restart prompt.
+            KavaReflector.invokeOrThrow(entry.method, receiver, activity, false)
         } catch (e: Exception) {
-            HLog.e(QUICK_RESTART_LOG_TAG + " 无法启动重启页面", e)
-            Toast.makeText(context, "快捷重启失败：无法启动重启页面", Toast.LENGTH_SHORT).show()
+            HLog.e("$TAG 微信 $version 调用原生重启失败：${entry.method.toGenericString()}", e)
+            Toast.makeText(context, "快捷重启失败，请查看日志", Toast.LENGTH_SHORT).show()
         }
     }
-
-    // This capability is shared only with the explicit Hchat activity for this click.
-    private class StopWeChatBinder : Binder() {
-        private val stopRequested = AtomicBoolean()
-
-        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code != TRANSACTION_STOP) return super.onTransact(code, data, reply, flags)
-            data.enforceInterface(STOP_DESCRIPTOR)
-            if (stopRequested.compareAndSet(false, true)) {
-                Process.killProcess(Process.myPid())
-            }
-            return true
-        }
-    }
-
-    private const val RESTART_REQUEST_CODE = 0x4852
 }

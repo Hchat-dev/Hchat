@@ -6,6 +6,7 @@ import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.preferences.HchatStorage
+import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.ui.SimpleFeatureSettingsProvider
 
 internal class GroupManagementFeature : BaseFeature() {
@@ -32,15 +33,18 @@ internal class GroupManagementFeature : BaseFeature() {
 }
 
 internal object DeleteInvalidGroupsProvider : SimpleFeatureSettingsProvider(
-    "delete_invalid_groups", "批量删除无效群", "清理已解散或自己已不在群里的会话和通讯录条目"
+    "delete_invalid_groups", "批量删除无效群", "清理已解散或自己已不在群里的会话和通讯录条目",
+    FeatureSettingsProvider.CATEGORY_PRACTICAL
 )
 
 internal object SaveGroupsProvider : SimpleFeatureSettingsProvider(
-    "save_groups", "批量保存到通讯录", "选择尚未保存到通讯录的群聊"
+    "save_groups", "批量保存到通讯录", "选择尚未保存到通讯录的群聊",
+    FeatureSettingsProvider.CATEGORY_PRACTICAL
 )
 
 internal object AutoJoinGroupProvider : SimpleFeatureSettingsProvider(
-    "auto_join_group", "自动同意入群", "开启后，在后台自动接受私聊发来的微信群邀请"
+    "auto_join_group", "自动同意入群", "开启后，在后台自动接受私聊发来的微信群邀请",
+    FeatureSettingsProvider.CATEGORY_PRACTICAL
 )
 
 internal enum class AutoJoinMode { ALL, WHITELIST, BLACKLIST }
