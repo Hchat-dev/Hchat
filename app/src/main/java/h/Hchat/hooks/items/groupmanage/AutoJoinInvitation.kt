@@ -8,10 +8,18 @@ import java.net.URI
 import java.net.URLDecoder
 
 internal class AutoJoinInvitation private constructor(val url: String, val ticket: String) {
-    fun matchesResolvedUrl(value: String): Boolean = readTicket(value, resolved = true) == ticket
+    fun resolvedUrlProblem(value: String): String? {
+        if (!value.startsWith(HTTPS_ENDPOINT) && !value.startsWith(SZ_CONFIRM_ENDPOINT)) {
+            return "确认地址的协议、域名或路径不匹配"
+        }
+        val resolvedTicket = readTicket(value, allowExtraParameters = true) ?: return "确认地址或票据格式无效"
+        return if (resolvedTicket == ticket) null else "确认地址的票据与原邀请不一致"
+    }
 
     companion object {
-        private const val ENDPOINT = "support.weixin.qq.com/cgi-bin/mmsupport-bin/addchatroombyinvite"
+        private const val INVITE_PATH = "/cgi-bin/mmsupport-bin/addchatroombyinvite"
+        private const val ENDPOINT = "support.weixin.qq.com$INVITE_PATH"
+        private const val SZ_CONFIRM_ENDPOINT = "https://szsupport.weixin.qq.com$INVITE_PATH?"
         private const val HTTPS_ENDPOINT = "https://$ENDPOINT?"
         private const val HTTP_ENDPOINT = "http://$ENDPOINT?"
         private const val MAX_AGE_MS = 300_000L
@@ -45,7 +53,8 @@ internal class AutoJoinInvitation private constructor(val url: String, val ticke
                 // 畸形 XML 的解析异常可能携带邀请链接。
                 return null
             }
-            return AutoJoinInvitation(url, readTicket(url, resolved = false) ?: return null)
+            if (!url.startsWith(HTTPS_ENDPOINT) && !url.startsWith(HTTP_ENDPOINT)) return null
+            return AutoJoinInvitation(url, readTicket(url, allowExtraParameters = false) ?: return null)
         }
 
         // 只读取唯一的 msg/appmsg 下的直属字段，并读完文档，避免后续出现重复卡片或字段。
@@ -81,16 +90,15 @@ internal class AutoJoinInvitation private constructor(val url: String, val ticke
             return fields["url"]
         }
 
-        // HTTP 原始卡片交给微信原生解析，确认地址仅允许 HTTPS 和原邀请的 ticket。
-        private fun readTicket(value: String, resolved: Boolean): String? {
+        // 微信解析可返回深圳支持域名。确认仍要求 HTTPS、相同路径和原邀请的 ticket。
+        private fun readTicket(value: String, allowExtraParameters: Boolean): String? {
             if (value.length > 16_384 || '#' in value || ';' in value) return null
-            if (!value.startsWith(HTTPS_ENDPOINT) && (resolved || !value.startsWith(HTTP_ENDPOINT))) return null
             val query = try {
                 URI(value).rawQuery ?: return null
             } catch (_: java.net.URISyntaxException) {
                 return null
             }
-            if (!resolved && '&' in query) return null
+            if (!allowExtraParameters && '&' in query) return null
             var ticket: String? = null
             for (part in query.splitToSequence('&')) {
                 val name = part.substringBefore('=')
