@@ -7493,15 +7493,70 @@ internal fun BottomBarButton(text: String, modifier: Modifier, filled: Boolean, 
 
 @Composable
 internal fun StatsCard(sp: SharedPreferences) {
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var dataRevision by remember { mutableStateOf(0) }
+    val count = remember(dataRevision) { sp.getInt(RedPacketSettings.KEY_STATS_COUNT, 0) }
+    val amountFen = remember(dataRevision) { sp.getInt(RedPacketSettings.KEY_STATS_AMOUNT, 0) }
+    val today = remember(dataRevision) { sp.getInt(RedPacketSettings.KEY_STATS_TODAY, 0) }
+    val failed = remember(dataRevision) { sp.getInt(RedPacketSettings.KEY_STATS_FAILED, 0) }
     SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "红包记录")
     SettingsCard {
-        InfoRow("已抢红包", "${sp.getInt(RedPacketSettings.KEY_STATS_COUNT, 0)} 个")
+        InfoRow("已抢红包", "$count 个")
         InsetDivider()
-        InfoRow("累计金额", String.format("%.2f 元", sp.getInt(RedPacketSettings.KEY_STATS_AMOUNT, 0) / 100.0))
+        InfoRow("累计金额", String.format("%.2f 元", amountFen / 100.0))
         InsetDivider()
-        InfoRow("今日抢到", "${sp.getInt(RedPacketSettings.KEY_STATS_TODAY, 0)} 个")
+        InfoRow("今日抢到", "$today 个")
         InsetDivider()
-        InfoRow("失败次数", "${sp.getInt(RedPacketSettings.KEY_STATS_FAILED, 0)} 次")
+        InfoRow("失败次数", "$failed 次")
+        InsetDivider()
+        ActionRow("清除红包记录", "清空已抢红包数、累计金额、今日数量和失败次数，不影响抢红包配置") {
+            showClearConfirm = true
+        }
+    }
+    if (showClearConfirm) {
+        WindowDialog(
+            show = true,
+            title = "清除红包记录",
+            onDismissRequest = { showClearConfirm = false },
+            content = {
+                Column {
+                    Text(
+                        "确定清除全部红包记录吗？清除后统计会从 0 重新开始，此操作不可恢复。",
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontSize = 14.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TextButton(
+                            text = "取消",
+                            onClick = { showClearConfirm = false },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.textButtonColorsPrimary()
+                        )
+                        TextButton(
+                            text = "确认清除",
+                            onClick = {
+                                val editor = sp.edit()
+                                editor.remove(RedPacketSettings.KEY_STATS_COUNT)
+                                editor.remove(RedPacketSettings.KEY_STATS_AMOUNT)
+                                editor.remove(RedPacketSettings.KEY_STATS_TODAY)
+                                editor.remove(RedPacketSettings.KEY_STATS_FAILED)
+                                sp.all.keys
+                                    .filter { it.startsWith("hb_amount_") }
+                                    .forEach { editor.remove(it) }
+                                editor.apply()
+                                showClearConfirm = false
+                                dataRevision++
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.textButtonColorsPrimary()
+                        )
+                    }
+                }
+            }
+        )
     }
 }
 

@@ -3,11 +3,13 @@ package h.Hchat.hooks.items.payment.notify;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.app.NotificationManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
+import android.provider.Settings;
 import android.text.TextUtils;
 
 import java.util.ArrayDeque;
@@ -68,6 +70,7 @@ public final class RedPacketAnnouncer {
         if (TextUtils.isEmpty(template)) template = DEFAULT_TEXT;
         String text = formatter.format(template, amount, talker, nativeUrl, "").trim();
         if (TextUtils.isEmpty(text)) return;
+        if (isSystemQuietMode()) return;
         String key = announceKey(nativeUrl);
         if (!markPending(key)) return;
         mainHandler.post(() -> speakOnMain(new PendingSpeech(key, text, 0)));
@@ -93,6 +96,10 @@ public final class RedPacketAnnouncer {
     private void speakOnMain(PendingSpeech speech) {
         if (speech == null || TextUtils.isEmpty(speech.text)) {
             releasePending(speech);
+            return;
+        }
+        if (isSystemQuietMode()) {
+            markSpoken(speech);
             return;
         }
         if (ttsReady && tts != null) {
@@ -172,6 +179,11 @@ public final class RedPacketAnnouncer {
             releasePending(speech);
             return true;
         }
+        if (isSystemQuietMode()) {
+            markSpoken(speech);
+            log("系统处于静音或勿扰模式，跳过红包语音播报");
+            return true;
+        }
         try {
             int result;
             if (Build.VERSION.SDK_INT >= 21) {
@@ -247,6 +259,35 @@ public final class RedPacketAnnouncer {
     private void logError(String message, Throwable throwable) {
         log("ERROR " + message);
         HLog.e(TAG + " " + message, throwable);
+    }
+
+    /**
+     * 抢红包语音属于非紧急提示：系统静音、振动或勿扰模式下不播报，也不在恢复后补播旧红包。
+     */
+    private boolean isSystemQuietMode() {
+        try {
+            AudioManager audio = (AudioManager) hostContext.getSystemService(Context.AUDIO_SERVICE);
+            if (audio != null && audio.getRingerMode() != AudioManager.RINGER_MODE_NORMAL) {
+                return true;
+            }
+            if (Build.VERSION.SDK_INT >= 23) {
+                NotificationManager notifications = (NotificationManager) hostContext
+                        .getSystemService(Context.NOTIFICATION_SERVICE);
+                if (notifications != null) {
+                    int filter = notifications.getCurrentInterruptionFilter();
+                    if (filter != NotificationManager.INTERRUPTION_FILTER_ALL
+                            && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN) {
+                        return true;
+                    }
+                }
+            }
+            int zenMode = Settings.Global.getInt(
+                    hostContext.getContentResolver(), "zen_mode", 0);
+            return zenMode != 0;
+        } catch (Throwable e) {
+            log("ERROR 读取静音/勿扰状态失败: " + e.getMessage());
+            return false;
+        }
     }
 
     private static String announceKey(String nativeUrl) {
