@@ -3,6 +3,8 @@ package h.Hchat.hooks.items.groupmanage
 import android.database.Cursor
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.model.WeChatContact
+import h.Hchat.utils.HLog
+import kotlinx.coroutines.CancellationException
 
 internal object InvalidGroups {
     fun scan(account: String): List<WeChatContact> =
@@ -14,22 +16,59 @@ internal object InvalidGroups {
         return groups.mapTo(hashSetOf()) { it.wxId } == ids
     }
 
-    suspend fun delete(account: String, id: String, canContinue: () -> Boolean): Boolean {
-        if (account.isBlank() || account != currentGroupAccount()) return false
+    suspend fun delete(
+        account: String,
+        id: String,
+        deleteChatRecords: Boolean = false,
+        canContinue: () -> Boolean
+    ): GroupBatchStep {
+        if (account.isBlank() || account != currentGroupAccount() || !canContinue()) return GroupBatchStep.FAILED
         val ids = setOf(id)
         fun current() = readGroups(account, GroupMembership.INVALID, ids)
             .singleOrNull()?.takeIf { it.contact.wxId == id }
 
-        var group = current() ?: return false
-        if (group.saved) {
-            if (!SaveGroups.unsave(account, id, canContinue)) return false
-            // 取消保存可能需要微信异步回写，未确认时保留会话供下次继续处理。
-            group = current() ?: return false
-            if (group.saved) return false
+        suspend fun remove(group: GroupRow): Boolean {
+            if (account != currentGroupAccount() || !canContinue()) return false
+            val remaining = if (group.saved) {
+                if (!SaveGroups.unsave(account, id, canContinue)) return false
+                // 确认微信已取消通讯录保存，再移除会话。
+                current()?.takeUnless { it.saved } ?: return false
+            } else {
+                group
+            }
+            if (!remaining.hasConversation) return true
+            return account == currentGroupAccount() && canContinue() &&
+                WeChatApis.conversations()?.deleteConversation(id) == true
         }
-        if (!group.hasConversation) return true
-        return account == currentGroupAccount() && canContinue() &&
-            WeChatApis.conversations()?.deleteConversation(id) == true
+
+        val group = current() ?: return GroupBatchStep.FAILED
+        if (!deleteChatRecords) {
+            return if (remove(group)) GroupBatchStep.SUBMITTED else GroupBatchStep.FAILED
+        }
+        if ((!group.saved && !group.hasConversation) || account != currentGroupAccount() || !canContinue()) {
+            return GroupBatchStep.FAILED
+        }
+        // 先提交清理，提交失败时保留群聊入口，方便重新扫描后重试。
+        val clearSubmitted = try {
+            WeChatApis.messageStore()?.clearConversationMessages(id) == true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            HLog.e("[Hchat:GroupManagement] 聊天记录清理请求提交失败", error)
+            false
+        }
+        if (!clearSubmitted) return GroupBatchStep.CHAT_CLEAR_FAILED
+        return try {
+            val refreshed = if (account == currentGroupAccount() && canContinue()) current() else null
+            if (refreshed != null && remove(refreshed)) GroupBatchStep.SUBMITTED else GroupBatchStep.CHAT_CLEAR_ONLY
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: GroupAccountChangedException) {
+            GroupBatchStep.CHAT_CLEAR_ONLY
+        } catch (error: Exception) {
+            HLog.e("[Hchat:GroupManagement] 聊天记录清理提交后，群聊移除失败", error)
+            GroupBatchStep.CHAT_CLEAR_ONLY
+        }
     }
 }
 
@@ -52,7 +91,7 @@ internal fun readGroupCandidates(
 }
 
 private fun readGroups(account: String, membership: GroupMembership, ids: Set<String>?): List<GroupRow> {
-    check(account.isNotBlank() && ';' !in account && account == currentGroupAccount()) { "微信账号已变化，请重新扫描" }
+    if (account.isBlank() || ';' in account || account != currentGroupAccount()) throw GroupAccountChangedException()
     val database = checkNotNull(WeChatApis.database()) { "微信数据库尚未就绪" }
     val groups = mutableListOf<GroupRow>()
     val batches = ids?.chunked(200) ?: listOf(emptyList())
@@ -92,7 +131,7 @@ private fun readGroups(account: String, membership: GroupMembership, ids: Set<St
             }
         }
     }
-    check(account == currentGroupAccount()) { "微信账号已变化，请重新扫描" }
+    if (account != currentGroupAccount()) throw GroupAccountChangedException()
     return groups
 }
 

@@ -52,6 +52,10 @@ internal object AutoJoinConfirmation {
                 }
             })
         }
-        if (!accepted) HLog.e("[Hchat:AutoJoin] 未收到微信入群成功响应，请在原邀请中核对")
+        if (accepted) {
+            HLog.i("[Hchat:AutoJoin] 微信已确认入群")
+        } else {
+            HLog.e("[Hchat:AutoJoin] 未收到微信入群成功响应，请在原邀请中核对")
+        }
     }
 }

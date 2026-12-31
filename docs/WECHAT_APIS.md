@@ -239,7 +239,7 @@ WeChatApis.message().store().clearConversationMessages(talkers);
 
 常规会话查询读取 `message` 表稳定字段；`getOutgoingMessages(startTime, endTime)` 专门汇总时间范围内 `isSend=1` 的消息，每次完整校准都会重新发现 `message`、`message_*`、`*_message` 表并确认统计所需列，再按 `msgId` 去重，因此运行期间新增的分表不会被旧缓存漏掉。`getOutgoingMessagesOrNull(...)` 语义相同，但任一有效消息表读取失败时返回 `null`，供不能把查询失败当成空结果的内部统计使用。输入框提示和发送文本格式用该接口生成本地自然日统计，所以手动、模块和脚本插件发送的消息只要已由微信实际记录，都会进入同一统计快照。已用 DexClub 在 `8.0.49`、`8.0.58`、`8.0.72`、`8.0.74` 确认 `message/createTime/talker/content` 查询基础仍存在。APK 的绝对路径由开发者在本机自行设置，不在文档中固定目录或文件名。
 
-`clearConversationMessages(...)` 复用微信设置页的 `MsgInfoStorageLogic` Stage1/Stage2 异步清理链路，不直接 SQL 删除消息。单个或批量方法返回 `true` 只表示清理任务已成功提交，不表示后台删除已经完成。8.0.49 至 8.0.74 的批量入口为 `(List,callback,long)`，8.0.76 为 `(List,callback)`；运行时通过 `summerdel deleteMsgByTalker`、`AsyncDeleteMessageStage1` 等稳定字符串定位并按微信运行时 key 缓存。
+`clearConversationMessages(...)` 复用微信设置页的 `MsgInfoStorageLogic` Stage1/Stage2 异步清理链路，不直接 SQL 删除消息。单个或批量方法返回 `true` 只表示清理任务已成功提交，不表示后台删除已经完成。8.0.49 至 8.0.74 的批量入口为 `(List,callback,long)`，8.0.76、77、78、80、81 为 `(List,callback)`；运行时通过 `summerdel deleteMsgByTalker`、`AsyncDeleteMessageStage1` 等稳定字符串定位并按微信运行时 key 缓存。
 
 引用消息发送：
 
@@ -411,6 +411,8 @@ String name = WeChatApis.message().types().nameOf(type);
 获取当前登录账号信息，例如 `selfWxId()`。
 
 `selfWxId()` 依次读取 `userinfo id=2`、`notify_key_pref_no_account/login_weixin_username`、旧 `login_info` 登录偏好；如果这些为空，会用 `userinfo id=42` 的微信号到 `rcontact.alias` 反查真实 `username`。读取 SharedPreferences 时，微信 `MMApplicationContext` 反射返回 `null` 也必须继续回退宿主 `Context`，不能只在抛异常时兜底。已横向确认 8.0.49、8.0.58、8.0.66、8.0.68、8.0.72、8.0.74、8.0.76 的微信原生登录偏好入口均使用 `notify_key_pref_no_account` 与 `login_weixin_username`；该路径用于数据库尚未就绪、多账号、分身和部分热更新环境下仍能识别自己。
+
+`currentWxId()` 每次读取资料库的自身 ID 和微信原生登录账号。资料库未提供自身 ID 时先通过自身微信号反查真实 ID，再使用 `notify_key_pref_no_account/login_weixin_username`。资料库与原生登录账号不一致时返回空字符串。群聊管理使用此接口复核账号，避免在切号后沿用模块缓存或旧登录历史。dexsql 检查微信 8.0.49、58、66、68、72、74、76、77、78、80、81 均有该原生登录偏好入口。8.0.81 的登录响应将同一 `selfUsername` 写入 `userinfo id=2` 和该偏好。
 
 `WeChatApis.contact().contacts()`
 

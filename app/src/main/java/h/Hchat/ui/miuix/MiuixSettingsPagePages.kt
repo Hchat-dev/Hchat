@@ -4361,6 +4361,7 @@ internal fun ContactPickerPage(
     onBack: () -> Unit,
     candidates: List<ContactOption>? = null,
     multiConfirmText: String? = null,
+    header: (@Composable () -> Unit)? = null,
     onConfirm: (List<ContactOption>) -> Unit
 ) {
     var loading by remember(request) { mutableStateOf(true) }
@@ -4421,7 +4422,11 @@ internal fun ContactPickerPage(
             if (throwable != null) {
                 error = throwable.message ?: "读取联系人失败"
             } else {
-                contacts = result
+                contacts = if (request.preserveMissingSelections) {
+                    // 保留当前加载不到的已选联系人，仍可在列表中取消。
+                    val missing = initialSelectedIds - result.mapTo(hashSetOf()) { it.id }
+                    result + missing.map { id -> ContactOption(id, id, isAutoReplyGroupId(id), "", "") }
+                } else result
             }
         }
     }
@@ -4544,7 +4549,10 @@ internal fun ContactPickerPage(
                 },
                 onPrimaryClick = {
                     val picked = contacts.filter { selectedIds.contains(it.id) }
-                    if (picked.isEmpty() && !request.multiSelect) {
+                    if (request.preserveMissingSelections && (loading || error.isNotEmpty())) {
+                        val message = if (loading) "列表尚在加载，请稍后保存" else "列表读取失败，请返回后重试"
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    } else if (picked.isEmpty() && !request.multiSelect) {
                         Toast.makeText(context, "请选择联系人", Toast.LENGTH_SHORT).show()
                     } else {
                         onConfirm(picked)
@@ -4579,6 +4587,7 @@ internal fun ContactPickerPage(
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
+            if (header != null) item { header() }
             if (!scopeSelectionEnabled && request.enableLabels && contactFilter == ContactPickerFilter.LABELS) {
                 item {
                     SettingsCard {
@@ -7877,7 +7886,8 @@ internal data class ContactPickerRequest(
     val enableLabels: Boolean = false,
     val enableGroupLabels: Boolean = true,
     val enableScopeSelection: Boolean = false,
-    val singleConfirmText: String = "发送"
+    val singleConfirmText: String = "发送",
+    val preserveMissingSelections: Boolean = false
 )
 
 internal enum class AutoMessageForwardRoute {
