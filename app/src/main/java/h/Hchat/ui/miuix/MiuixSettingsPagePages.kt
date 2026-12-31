@@ -4359,6 +4359,8 @@ internal fun ContactPickerPage(
     context: Context,
     request: ContactPickerRequest,
     onBack: () -> Unit,
+    candidates: List<ContactOption>? = null,
+    multiConfirmText: String? = null,
     onConfirm: (List<ContactOption>) -> Unit
 ) {
     var loading by remember(request) { mutableStateOf(true) }
@@ -4408,7 +4410,12 @@ internal fun ContactPickerPage(
     }
     val scrollBehavior = MiuixScrollBehavior()
 
-    LaunchedEffect(request) {
+    LaunchedEffect(request, candidates) {
+        if (candidates != null) {
+            contacts = candidates
+            loading = false
+            return@LaunchedEffect
+        }
         loadContacts(context, request.mode, request.enableLabels) { result, throwable ->
             loading = false
             if (throwable != null) {
@@ -4451,15 +4458,6 @@ internal fun ContactPickerPage(
             .groupBy(keySelector = { it.first }, valueTransform = { it.second })
             .map { (name, ids) -> ContactPickerScope(name, ids.toSet()) }
             .sortedBy { it.name.lowercase(Locale.US) }
-    }
-    val availableGroupIds = remember(scopedContacts) {
-        scopedContacts.filter { it.group }.map { it.id }.toSet()
-    }
-    val selectableGroupLabels = remember(groupLabels, availableGroupIds) {
-        groupLabels.mapNotNull { label ->
-            val ids = label.groupIds.intersect(availableGroupIds)
-            label.copy(groupIds = ids).takeIf { ids.isNotEmpty() }
-        }
     }
     val showGroupLabels = request.mode == ContactPickerMode.GROUPS ||
         contactFilter == ContactPickerFilter.GROUPS
@@ -4508,6 +4506,12 @@ internal fun ContactPickerPage(
     val visibleContactIds = remember(visibleContacts) {
         visibleContacts.mapTo(linkedSetOf()) { it.id }
     }
+    val selectableGroupLabels = remember(groupLabels, visibleContactIds) {
+        groupLabels.mapNotNull { label ->
+            val ids = label.groupIds.intersect(visibleContactIds)
+            label.copy(groupIds = ids).takeIf { ids.isNotEmpty() }
+        }
+    }
     val bottomVisibleIds = remember(
         scopeSelectionEnabled,
         scopeTab,
@@ -4533,7 +4537,11 @@ internal fun ContactPickerPage(
         scrollBehavior = scrollBehavior,
         bottomBar = {
             BottomActionBar(
-                primaryText = if (request.multiSelect) "保存选择" else request.singleConfirmText,
+                primaryText = when {
+                    !request.multiSelect -> request.singleConfirmText
+                    multiConfirmText != null -> "$multiConfirmText (${selectedIds.size})"
+                    else -> "保存选择"
+                },
                 onPrimaryClick = {
                     val picked = contacts.filter { selectedIds.contains(it.id) }
                     if (picked.isEmpty() && !request.multiSelect) {
@@ -9165,22 +9173,26 @@ internal fun loadContacts(
             if (mode == ContactPickerMode.ALL_CHATS) {
                 rows += api.getPickerOfficialAccounts().mapNotNull { it.toOption(false, official = true) }
             }
-            val conversationOrder = WeChatApis.conversations()
-                ?.getRecentConversationUsernames(10000)
-                .orEmpty()
-                .mapIndexed { index, username -> username to index }
-                .toMap()
-            val sorted = rows.distinctBy { it.id }.sortedWith(
-                compareBy<ContactOption> { conversationOrder[it.id] ?: Int.MAX_VALUE }
-                    .thenBy { it.group }
-                    .thenBy { it.official }
-                    .thenBy { it.label.lowercase(Locale.US) }
-            )
+            val sorted = sortPickerContacts(rows)
             main.post { callback(sorted, null) }
         } catch (throwable: Throwable) {
             main.post { callback(emptyList(), throwable) }
         }
     }, "HchatContactPicker").start()
+}
+
+internal fun sortPickerContacts(rows: List<ContactOption>): List<ContactOption> {
+    val conversationOrder = WeChatApis.conversations()
+        ?.getRecentConversationUsernames(10000)
+        .orEmpty()
+        .mapIndexed { index, username -> username to index }
+        .toMap()
+    return rows.distinctBy { it.id }.sortedWith(
+        compareBy<ContactOption> { conversationOrder[it.id] ?: Int.MAX_VALUE }
+            .thenBy { it.group }
+            .thenBy { it.official }
+            .thenBy { it.label.lowercase(Locale.US) }
+    )
 }
 
 internal fun loadGroupMembers(

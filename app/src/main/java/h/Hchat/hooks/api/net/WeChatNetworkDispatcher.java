@@ -81,6 +81,16 @@ public class WeChatNetworkDispatcher {
     }
 
     public boolean send(Object request) {
+        return send(request, null);
+    }
+
+    Object currentQueue() {
+        QueueTarget current = target;
+        return current != null ? current.instance() : null;
+    }
+
+    // 注册监听和入队必须使用同一实例，内核重建时交给调用方结束本次请求。
+    boolean send(Object request, Object expectedQueue) {
         if (request instanceof Object[] && ((Object[]) request).length == 1) {
             request = ((Object[]) request)[0];
         }
@@ -94,6 +104,7 @@ public class WeChatNetworkDispatcher {
         }
         Method method = current.send;
         Object queue = current.instance();
+        if (expectedQueue != null && queue != expectedQueue) return false;
         if (queue == null) {
             log("sendNetworkRequest 失败: 队列未就绪 request=" + request.getClass().getName()
                     + " method=" + method);
@@ -118,8 +129,7 @@ public class WeChatNetworkDispatcher {
     }
 
     public boolean isReady() {
-        QueueTarget current = target;
-        return current != null && current.instance() != null;
+        return currentQueue() != null;
     }
 
     public boolean hasDispatcherInstance() {

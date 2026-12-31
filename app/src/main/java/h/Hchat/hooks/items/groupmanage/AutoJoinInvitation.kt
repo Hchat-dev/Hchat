@@ -1,0 +1,94 @@
+package h.Hchat.hooks.items.groupmanage
+
+import android.util.Xml
+import h.Hchat.hooks.api.model.WeChatMessage
+import org.xmlpull.v1.XmlPullParser
+import java.io.StringReader
+import java.net.URI
+import java.net.URLDecoder
+
+internal class AutoJoinInvitation private constructor(val url: String, val ticket: String) {
+    fun matchesResolvedUrl(value: String): Boolean = readTicket(value, resolved = true) == ticket
+
+    companion object {
+        const val ENDPOINT = "https://support.weixin.qq.com/cgi-bin/mmsupport-bin/addchatroombyinvite"
+        private const val MAX_AGE_MS = 300_000L
+        private const val FUTURE_TOLERANCE_MS = 30_000L
+        private val cardFields = setOf("title", "type", "action", "url")
+        private val validTicket = Regex("[A-Za-z0-9_+/-]{8,4096}={0,2}")
+        private val parameterName = Regex("[A-Za-z0-9_.-]+")
+
+        fun parse(message: WeChatMessage, enabledSince: Long, now: Long): AutoJoinInvitation? {
+            if (!message.isIncoming() || !message.isPrivateChat() || !message.isApp()) return null
+            if (message.msgSvrId <= 0L || message.selfWxId.isBlank() || message.talker == message.selfWxId) return null
+            if (enabledSince <= 0L || enabledSince > now || message.createTime < enabledSince ||
+                message.createTime !in (now - MAX_AGE_MS)..(now + FUTURE_TOLERANCE_MS)
+            ) return null
+            val content = message.content
+            if (content.length > 65_536 || ENDPOINT !in content || content.contains("<!DOCTYPE", true)) return null
+            val url = try {
+                readCard(content) ?: return null
+            } catch (_: Exception) {
+                // 畸形 XML 的解析异常可能携带邀请链接。
+                return null
+            }
+            return AutoJoinInvitation(url, readTicket(url, resolved = false) ?: return null)
+        }
+
+        // 只读取唯一的 msg/appmsg 下的直属字段，并读完文档，避免后续出现重复卡片或字段。
+        private fun readCard(content: String): String? {
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+            parser.setInput(StringReader(content))
+            if (parser.nextTag() != XmlPullParser.START_TAG || parser.name != "msg") return null
+            if (parser.nextTag() != XmlPullParser.START_TAG || parser.name != "appmsg") return null
+            if (parser.getNamespaceCount(2) != 0) return null
+            val attributes = mutableSetOf<String>()
+            for (i in 0 until parser.attributeCount) {
+                val name = parser.getAttributeName(i)
+                if (!attributes.add(name) || name == "appid" && parser.getAttributeValue(i).isNotEmpty()) return null
+            }
+            val fields = mutableMapOf<String, String>()
+            var inCard = true
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType == XmlPullParser.END_TAG && parser.depth == 2) inCard = false
+                if (parser.eventType == XmlPullParser.TEXT && parser.depth < 2 && !parser.isWhitespace) return null
+                if (parser.eventType != XmlPullParser.START_TAG) continue
+                val name = parser.name
+                if (parser.depth !in 2..32 || name == "appmsg" || name == "msg" ||
+                    name == "refermsg" || name == "recorditem"
+                ) return null
+                if (inCard && parser.depth == 3 && name in cardFields) {
+                    if (name in fields || parser.getNamespaceCount(3) != 0) return null
+                    fields[name] = parser.nextText()
+                }
+            }
+            if (parser.depth != 0 || fields["type"] != "5" || fields["title"] != "邀请你加入群聊") return null
+            if ("action" in fields && fields["action"] != "view") return null
+            return fields["url"]
+        }
+
+        // 邀请卡只有 ticket。微信解析后允许追加参数，但必须指向同一个邀请。
+        private fun readTicket(value: String, resolved: Boolean): String? {
+            if (value.length > 16_384 || !value.startsWith("$ENDPOINT?") || '#' in value || ';' in value) return null
+            val query = try {
+                URI(value).rawQuery ?: return null
+            } catch (_: java.net.URISyntaxException) {
+                return null
+            }
+            if (!resolved && '&' in query) return null
+            var ticket: String? = null
+            for (part in query.splitToSequence('&')) {
+                val name = part.substringBefore('=')
+                if (!parameterName.matches(name)) return null
+                if (!name.equals("ticket", ignoreCase = true)) continue
+                if (name != "ticket" || ticket != null) return null
+                val raw = part.substringAfter('=', "")
+                val decoded = URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
+                if (!validTicket.matches(decoded)) return null
+                ticket = decoded
+            }
+            return ticket
+        }
+    }
+}
