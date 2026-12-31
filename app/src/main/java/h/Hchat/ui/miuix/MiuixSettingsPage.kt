@@ -296,6 +296,11 @@ import h.Hchat.hooks.items.grouplabel.QuickGroupChatLabelFeature
 import h.Hchat.hooks.items.grouplabel.QuickGroupChatLabelSettings
 import h.Hchat.hooks.items.groupnicknamecolor.GroupNicknameColorSettings
 import h.Hchat.hooks.items.groupnicknamecolor.GroupNicknameColorStore
+import h.Hchat.hooks.items.groupmanage.AutoJoinGroupProvider
+import h.Hchat.hooks.items.groupmanage.DeleteInvalidGroupsProvider
+import h.Hchat.hooks.items.groupmanage.GroupBatch
+import h.Hchat.hooks.items.groupmanage.GroupManagementSettings
+import h.Hchat.hooks.items.groupmanage.SaveGroupsProvider
 import h.Hchat.hooks.items.grouprename.GroupRenameMonitorFeature
 import h.Hchat.hooks.items.grouprename.GroupRenameReplyTemplate
 import h.Hchat.hooks.items.grouprename.GroupRenameMonitorSettings
@@ -2742,6 +2747,7 @@ internal object HchatConfigBackup {
         CustomFriendAvatarSettings.PREFS_NAME,
         MessageBlockSettings.PREFS_NAME,
         GroupLeaveMonitorSettings.PREFS_NAME,
+        GroupManagementSettings.PREFS_NAME,
         GroupRenameMonitorSettings.PREFS_NAME,
         MultiRecallSettings.PREFS_NAME,
         VoiceForwardSettings.PREFS_NAME,
@@ -2802,6 +2808,14 @@ internal object HchatConfigBackup {
             var itemCount = 0
             prefsNames.forEach { name ->
                 val entries = prefsJson.optJSONObject(name) ?: return@forEach
+                if (name == GroupManagementSettings.PREFS_NAME) {
+                    // 仅恢复开关状态，从导入时刻开始接收新邀请。
+                    val since = entries.optJSONObject(GroupManagementSettings.KEY_AUTO_JOIN_SINCE) ?: return@forEach
+                    if (since.optString(KEY_TYPE) != TYPE_LONG) return@forEach
+                    GroupManagementSettings.setAutoJoinEnabled(context, since.optLong(KEY_VALUE) > 0L)
+                    itemCount++
+                    return@forEach
+                }
                 val editor = HchatStorage.preferences(context, name).edit().clear()
                 val keys = entries.keys()
                 while (keys.hasNext()) {
@@ -3903,6 +3917,9 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
             "小智", "小智AI", "小智回复", "小智语音", "小智语音回复", "小智文字回复", "唤醒词", "语音输入", "TTS",
             "Hermes Agent", "Hermes", "智聊AI", "上下文", "固定ID", "清空上下文", "智谱", "模型", "Agent", "角色", "语音角色"
         )
+        DeleteInvalidGroupsProvider.featureId() -> listOf("被踢的群", "群聊解散", "清理无效群", "批量删群")
+        SaveGroupsProvider.featureId() -> listOf("群聊保存到通讯录", "未保存的群", "批量保存群聊")
+        AutoJoinGroupProvider.featureId() -> listOf("自动入群", "自动进群", "群聊邀请", "接受入群邀请")
         FriendRequestSettingsProvider.ID -> listOf(
             "收到申请", "好友请求处理", "新的朋友", "手动通过", "自动通过好友请求", "自动同意好友申请", "自动同意好友请求",
             "对方通过后", "通过后欢迎语", "自动发送欢迎语", "通过好友后自动发送消息", "新好友打招呼", "好友自动化",
@@ -4804,6 +4821,9 @@ internal fun FeatureSettingsPage(
         AdvancedPinFeature.ID -> AdvancedPinMiuixPage(context, provider, onBack)
         AutoReplyFeature.ID -> AutoReplyMiuixPage(context, provider, onBack)
         FriendRequestSettingsProvider.ID -> FriendRequestMiuixPage(context, provider, onBack)
+        DeleteInvalidGroupsProvider.featureId() -> GroupBatchPage(context, provider, GroupBatch.DELETE, onBack)
+        SaveGroupsProvider.featureId() -> GroupBatchPage(context, provider, GroupBatch.SAVE, onBack)
+        AutoJoinGroupProvider.featureId() -> AutoJoinGroupPage(context, provider, onBack)
         AutoMessageForwardFeature.ID -> AutoMessageForwardMiuixPage(context, provider, onBack)
         ConversationGroupFeature.ID -> ConversationGroupMiuixPage(context, provider, onBack)
         ConversationTabsFeature.ID -> ConversationTabsMiuixPage(context, onBack)

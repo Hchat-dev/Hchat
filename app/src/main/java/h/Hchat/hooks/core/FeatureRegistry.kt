@@ -31,6 +31,7 @@ import h.Hchat.hooks.items.gameemoji.GameEmojiFeature
 import h.Hchat.hooks.items.groupleave.GroupLeaveMonitorFeature
 import h.Hchat.hooks.items.grouplabel.GroupChatLabelFeature
 import h.Hchat.hooks.items.grouplabel.QuickGroupChatLabelFeature
+import h.Hchat.hooks.items.groupmanage.GroupManagementFeature
 import h.Hchat.hooks.items.grouprename.GroupRenameMonitorFeature
 import h.Hchat.hooks.items.hideavatar.HideChatAvatarFeature
 import h.Hchat.hooks.items.hidemenu.HideChatMenuFeature
@@ -146,6 +147,7 @@ object FeatureRegistry {
             .register(QuickTerminateFeature())
             .register(AutoReplyFeature())
             .register(AdvancedPinFeature())
+            .register(GroupManagementFeature())
             .register(AutoMessageForwardFeature())
             .register(ConversationGroupFeature())
             .register(ConversationTabsFeature())
