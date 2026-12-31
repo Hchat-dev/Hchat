@@ -297,6 +297,8 @@ import h.Hchat.hooks.items.grouplabel.QuickGroupChatLabelSettings
 import h.Hchat.hooks.items.groupnicknamecolor.GroupNicknameColorSettings
 import h.Hchat.hooks.items.groupnicknamecolor.GroupNicknameColorStore
 import h.Hchat.hooks.items.groupmanage.AutoJoinGroupProvider
+import h.Hchat.hooks.items.groupmanage.AutoJoinMode
+import h.Hchat.hooks.items.groupmanage.AutoJoinRuntime
 import h.Hchat.hooks.items.groupmanage.DeleteInvalidGroupsProvider
 import h.Hchat.hooks.items.groupmanage.GroupBatch
 import h.Hchat.hooks.items.groupmanage.GroupManagementSettings
@@ -2809,11 +2811,7 @@ internal object HchatConfigBackup {
             prefsNames.forEach { name ->
                 val entries = prefsJson.optJSONObject(name) ?: return@forEach
                 if (name == GroupManagementSettings.PREFS_NAME) {
-                    // 仅恢复开关状态，从导入时刻开始接收新邀请。
-                    val since = entries.optJSONObject(GroupManagementSettings.KEY_AUTO_JOIN_SINCE) ?: return@forEach
-                    if (since.optString(KEY_TYPE) != TYPE_LONG) return@forEach
-                    GroupManagementSettings.setAutoJoinEnabled(context, since.optLong(KEY_VALUE) > 0L)
-                    itemCount++
+                    itemCount += importGroupManagement(context, entries)
                     return@forEach
                 }
                 val editor = HchatStorage.preferences(context, name).edit().clear()
@@ -2829,6 +2827,51 @@ internal object HchatConfigBackup {
             }
             itemCount
         }.getOrDefault(0)
+    }
+
+    private fun importGroupManagement(context: Context, entries: JSONObject): Int {
+        val prefs = HchatStorage.preferences(context, GroupManagementSettings.PREFS_NAME)
+        val sinceKey = GroupManagementSettings.KEY_AUTO_JOIN_SINCE
+        val modeKey = GroupManagementSettings.KEY_AUTO_JOIN_MODE
+        val recordsKey = GroupManagementSettings.KEY_DELETE_CHAT_RECORDS
+        val inviterKeys = listOf(GroupManagementSettings.KEY_AUTO_JOIN_WHITELIST, GroupManagementSettings.KEY_AUTO_JOIN_BLACKLIST)
+        val since = entries.optJSONObject(sinceKey)?.takeIf { it.optString(KEY_TYPE) == TYPE_LONG }
+            ?.opt(KEY_VALUE) as? Number
+        if (entries.has(sinceKey) && since == null) return 0
+        val mode = entries.optJSONObject(modeKey)?.takeIf { it.optString(KEY_TYPE) == TYPE_STRING }
+            ?.optString(KEY_VALUE)
+        if (entries.has(modeKey) && AutoJoinMode.entries.none { it.name == mode }) return 0
+        val lists = mutableMapOf<String, Set<String>>()
+        for (key in inviterKeys) {
+            if (entries.has(key)) {
+                val entry = entries.optJSONObject(key)?.takeIf { it.optString(KEY_TYPE) == TYPE_STRING_SET }
+                val array = entry?.optJSONArray(KEY_VALUE) ?: return 0
+                val ids = linkedSetOf<String>()
+                for (i in 0 until array.length()) {
+                    val id = array.opt(i) as? String ?: return 0
+                    if (id.isNotBlank()) ids.add(id)
+                }
+                lists[key] = ids
+            } else if (mode != null) {
+                lists[key] = emptySet()
+            }
+        }
+        val deleteRecords = entries.optJSONObject(recordsKey)?.takeIf { it.optString(KEY_TYPE) == TYPE_BOOLEAN }
+            ?.opt(KEY_VALUE) as? Boolean
+        val count = inviterKeys.count(entries::has) + listOfNotNull(mode, since, deleteRecords).size
+        if (count == 0) return 0
+        // FastKV 每次 put 立即可见，使用同一个锁与运行时的配置快照读取互斥。
+        val committed = synchronized(prefs) {
+            val editor = prefs.edit()
+            lists.forEach { (key, ids) -> editor.putStringSet(key, ids) }
+            if (mode != null) editor.putString(modeKey, mode)
+            if (deleteRecords != null) editor.putBoolean(recordsKey, deleteRecords)
+            if (since != null) editor.putLong(sinceKey, if (since.toLong() > 0L) System.currentTimeMillis() else 0L)
+            editor.commit()
+        }
+        if (!committed) return 0
+        if (since != null) AutoJoinRuntime.onSettingChanged()
+        return count
     }
 
     private fun encodePreferenceValue(value: Any?): JSONObject? {
@@ -3917,9 +3960,9 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
             "小智", "小智AI", "小智回复", "小智语音", "小智语音回复", "小智文字回复", "唤醒词", "语音输入", "TTS",
             "Hermes Agent", "Hermes", "智聊AI", "上下文", "固定ID", "清空上下文", "智谱", "模型", "Agent", "角色", "语音角色"
         )
-        DeleteInvalidGroupsProvider.featureId() -> listOf("被踢的群", "群聊解散", "清理无效群", "批量删群")
+        DeleteInvalidGroupsProvider.featureId() -> listOf("被踢的群", "群聊解散", "清理无效群", "批量删群", "删除聊天记录")
         SaveGroupsProvider.featureId() -> listOf("群聊保存到通讯录", "未保存的群", "批量保存群聊")
-        AutoJoinGroupProvider.featureId() -> listOf("自动入群", "自动进群", "群聊邀请", "接受入群邀请")
+        AutoJoinGroupProvider.featureId() -> listOf("自动入群", "自动进群", "群聊邀请", "接受入群邀请", "邀请人白名单", "邀请人黑名单")
         FriendRequestSettingsProvider.ID -> listOf(
             "收到申请", "好友请求处理", "新的朋友", "手动通过", "自动通过好友请求", "自动同意好友申请", "自动同意好友请求",
             "对方通过后", "通过后欢迎语", "自动发送欢迎语", "通过好友后自动发送消息", "新好友打招呼", "好友自动化",

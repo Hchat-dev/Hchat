@@ -38,7 +38,13 @@ internal object AutoJoinRuntime {
         if (session?.since == since && session?.observe === observe) return
         session?.close()
         session = null
-        if (since > 0L && observe != null) session = Session(runtime, since, observe)
+        if (since <= 0L) return
+        if (observe == null) {
+            HLog.e("$TAG 消息观察入口未就绪")
+            return
+        }
+        session = Session(runtime, since, observe)
+        HLog.i("$TAG 已订阅群邀请监听，消息来源就绪=${observe.isAvailable}")
     }
 
     @Synchronized
@@ -54,7 +60,9 @@ internal object AutoJoinRuntime {
         val observe: WeChatMessageObserveApi
     ) {
         private val scope = CoroutineScope(Dispatchers.IO)
-        private val inbox = Channel<WeChatMessage>(32)
+        private data class Candidate(val message: WeChatMessage, val fromLiveAddMsg: Boolean)
+
+        private val inbox = Channel<Candidate>(32)
         private val submitted = LinkedHashMap<String, Long>()
         private val subscription = observe.subscribe { event ->
             val message = event.message ?: return@subscribe
@@ -62,17 +70,17 @@ internal object AutoJoinRuntime {
             if (event.source != "message_db" && (event.source != "add_msg" || event.sender != message.talker)) {
                 return@subscribe
             }
-            if (message.content.length <= 65_536 && AutoJoinInvitation.ENDPOINT in message.content) {
-                val offered = inbox.trySend(message)
+            if (AutoJoinInvitation.mayContainInvite(message.content)) {
+                val offered = inbox.trySend(Candidate(message, event.source == "add_msg"))
                 if (offered.isFailure && !offered.isClosed) HLog.e("$TAG 待处理邀请已满")
             }
         }
 
         init {
             scope.launch {
-                for (message in inbox) {
+                for (candidate in inbox) {
                     try {
-                        accept(message)
+                        accept(candidate)
                     } catch (cancelled: CancellationException) {
                         currentCoroutineContext().ensureActive()
                     } catch (failure: Exception) {
@@ -90,10 +98,10 @@ internal object AutoJoinRuntime {
             inbox.cancel()
         }
 
-        private suspend fun current(account: String): Boolean {
+        private suspend fun current(message: WeChatMessage): Boolean {
             currentCoroutineContext().ensureActive()
-            return since == GroupManagementSettings.enabledSince(runtime.hostContext()) &&
-                account == currentGroupAccount()
+            return message.selfWxId == currentGroupAccount() &&
+                GroupManagementSettings.canAutoJoin(runtime.hostContext(), since, message.talker)
         }
 
         // PB 事件可早于入库。按原会话和服务端 ID 核对，提交前再检查一次撤回或切号。
@@ -101,7 +109,7 @@ internal object AutoJoinRuntime {
             val store = WeChatApis.message().store() ?: return false
             for (attempt in 0..(if (wait) 4 else 0)) {
                 if (attempt > 0) delay(250L)
-                if (!current(message.selfWxId)) return false
+                if (!current(message)) return false
                 val stored = store.getMessageBySvrId(message.talker, message.msgSvrId) ?: continue
                 return stored.selfWxId == message.selfWxId && stored.talker == message.talker &&
                     stored.msgSvrId == message.msgSvrId &&
@@ -110,21 +118,31 @@ internal object AutoJoinRuntime {
             return false
         }
 
-        private suspend fun accept(message: WeChatMessage) {
+        private suspend fun accept(candidate: Candidate) {
+            val message = candidate.message
             val now = System.currentTimeMillis()
-            val invite = AutoJoinInvitation.parse(message, since, now) ?: return
+            val invite = AutoJoinInvitation.parse(message, since, now, candidate.fromLiveAddMsg) ?: return
+            if (!GroupManagementSettings.canAutoJoin(runtime.hostContext(), since, message.talker)) return
             val account = message.selfWxId
+            if (account != currentGroupAccount()) {
+                HLog.i("$TAG 当前账号与邀请消息不匹配，已跳过邀请")
+                return
+            }
             val messageKey = "$account:msg:${message.msgSvrId}"
             val ticketKey = "$account:invite:${invite.ticket.encodeUtf8().sha256().hex()}"
             submitted.entries.removeAll { it.value < now }
             if (messageKey in submitted || ticketKey in submitted) return
-            if (!matchesStored(message, invite, wait = true)) return
+            HLog.i("$TAG 收到群邀请，正在核对本地记录")
+            if (!matchesStored(message, invite, wait = true)) {
+                HLog.i("$TAG 本地记录未通过核对，已跳过邀请")
+                return
+            }
             val resolved = resolve(message, invite) ?: return
             if (!invite.matchesResolvedUrl(resolved)) {
                 HLog.e("$TAG 微信返回的地址与原邀请不匹配")
                 return
             }
-            if (!matchesStored(message, invite, wait = false) || !current(account)) return
+            if (!matchesStored(message, invite, wait = false) || !current(message)) return
             // 串行消费。发出前记录，响应丢失时同一邀请也只提交一次。
             while (submitted.size >= 512) submitted.remove(submitted.keys.first())
             submitted[messageKey] = now + 330_000L
@@ -133,10 +151,14 @@ internal object AutoJoinRuntime {
         }
 
         private suspend fun resolve(message: WeChatMessage, invite: AutoJoinInvitation): String? {
-            val network = WeChatApis.runtime().network() ?: return null
+            val network = WeChatApis.runtime().network()
+            if (network == null) {
+                HLog.e("$TAG 微信网络入口未就绪")
+                return null
+            }
             if (!network.isReady()) network.installNetworkHook(runtime.dexFinder())
             val methods = AutoJoinMethods.resolve(runtime)
-            if (!current(message.selfWxId)) return null
+            if (!current(message)) return null
             val sessionId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
             val scene = KavaReflector.newInstance(methods.constructor,
                 invite.url, message.talker, 1, 0, sessionId, ByteArray(0))

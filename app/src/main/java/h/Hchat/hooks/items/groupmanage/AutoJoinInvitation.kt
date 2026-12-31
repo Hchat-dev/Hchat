@@ -11,21 +11,34 @@ internal class AutoJoinInvitation private constructor(val url: String, val ticke
     fun matchesResolvedUrl(value: String): Boolean = readTicket(value, resolved = true) == ticket
 
     companion object {
-        const val ENDPOINT = "https://support.weixin.qq.com/cgi-bin/mmsupport-bin/addchatroombyinvite"
+        private const val ENDPOINT = "support.weixin.qq.com/cgi-bin/mmsupport-bin/addchatroombyinvite"
+        private const val HTTPS_ENDPOINT = "https://$ENDPOINT?"
+        private const val HTTP_ENDPOINT = "http://$ENDPOINT?"
         private const val MAX_AGE_MS = 300_000L
         private const val FUTURE_TOLERANCE_MS = 30_000L
         private val cardFields = setOf("title", "type", "action", "url")
+        private val inviteTitles = setOf("邀请你加入群聊", "Group Chat Invitation")
         private val validTicket = Regex("[A-Za-z0-9_+/-]{8,4096}={0,2}")
         private val parameterName = Regex("[A-Za-z0-9_.-]+")
 
-        fun parse(message: WeChatMessage, enabledSince: Long, now: Long): AutoJoinInvitation? {
+        fun mayContainInvite(content: String): Boolean =
+            content.length <= 65_536 && ENDPOINT in content
+
+        fun parse(
+            message: WeChatMessage,
+            enabledSince: Long,
+            now: Long,
+            fromLiveAddMsg: Boolean = false
+        ): AutoJoinInvitation? {
             if (!message.isIncoming() || !message.isPrivateChat() || !message.isApp()) return null
             if (message.msgSvrId <= 0L || message.selfWxId.isBlank() || message.talker == message.selfWxId) return null
-            if (enabledSince <= 0L || enabledSince > now || message.createTime < enabledSince ||
+            // AddMsg 创建时间以秒计，仅允许同一秒的瞬时事件进入数据库核验。
+            val earliest = if (fromLiveAddMsg) enabledSince / 1000 * 1000 else enabledSince
+            if (enabledSince <= 0L || enabledSince > now || message.createTime < earliest ||
                 message.createTime !in (now - MAX_AGE_MS)..(now + FUTURE_TOLERANCE_MS)
             ) return null
             val content = message.content
-            if (content.length > 65_536 || ENDPOINT !in content || content.contains("<!DOCTYPE", true)) return null
+            if (!mayContainInvite(content) || content.contains("<!DOCTYPE", true)) return null
             val url = try {
                 readCard(content) ?: return null
             } catch (_: Exception) {
@@ -63,14 +76,15 @@ internal class AutoJoinInvitation private constructor(val url: String, val ticke
                     fields[name] = parser.nextText()
                 }
             }
-            if (parser.depth != 0 || fields["type"] != "5" || fields["title"] != "邀请你加入群聊") return null
+            if (parser.depth != 0 || fields["type"] != "5" || fields["title"] !in inviteTitles) return null
             if ("action" in fields && fields["action"] != "view") return null
             return fields["url"]
         }
 
-        // 邀请卡只有 ticket。微信解析后允许追加参数，但必须指向同一个邀请。
+        // HTTP 原始卡片交给微信原生解析，确认地址仅允许 HTTPS 和原邀请的 ticket。
         private fun readTicket(value: String, resolved: Boolean): String? {
-            if (value.length > 16_384 || !value.startsWith("$ENDPOINT?") || '#' in value || ';' in value) return null
+            if (value.length > 16_384 || '#' in value || ';' in value) return null
+            if (!value.startsWith(HTTPS_ENDPOINT) && (resolved || !value.startsWith(HTTP_ENDPOINT))) return null
             val query = try {
                 URI(value).rawQuery ?: return null
             } catch (_: java.net.URISyntaxException) {
