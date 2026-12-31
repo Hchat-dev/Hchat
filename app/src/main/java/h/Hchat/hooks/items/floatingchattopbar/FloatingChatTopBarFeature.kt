@@ -199,14 +199,14 @@ private class FloatingChatTopBarRuntime(
             return false
         }
 
-        val installedHooks = ArrayList<HookHandle>(4)
+        val installedHooks = ArrayList<HookHandle>(3)
         try {
             installedHooks.add(
                 HookRegistry.get().hook(attachMethod, object : MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val footer = param.thisObject as? View ?: return
                         if (!chatFooterClass.isInstance(footer)) return
-                        onFooterObserved(footer)
+                        onFooterObserved(footer, deferApply = true)
                     }
                 })
             )
@@ -233,7 +233,6 @@ private class FloatingChatTopBarRuntime(
                     })
                 )
             }
-            installWindowStatusBarColorHook(installedHooks)
             hooks.addAll(installedHooks)
             installed = true
             scanLiveFooters()
@@ -243,31 +242,6 @@ private class FloatingChatTopBarRuntime(
             logger("悬浮聊天顶栏 Hook 安装失败", error)
             return false
         }
-    }
-
-    private fun installWindowStatusBarColorHook(out: MutableList<HookHandle>) {
-        val phoneWindowClass = KavaReflector.loadClass(
-            "com.android.internal.policy.PhoneWindow",
-            context.hostClassLoader()
-        ) ?: android.view.Window::class.java
-        val method = KavaReflector.findMethodRecursive(
-            phoneWindowClass,
-            "setStatusBarColor",
-            Integer.TYPE
-        ) ?: return
-        out.add(
-            HookRegistry.get().hook(method, object : MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val window = param.thisObject as? android.view.Window ?: return
-                    val color = param.args?.getOrNull(0) as? Int ?: return
-                    if (color == android.graphics.Color.TRANSPARENT) return
-                    val snapshot = synchronized(controllers) { controllers.values.toList() }
-                    if (snapshot.any { it.shouldKeepWindowStatusBarTransparent(window) }) {
-                        param.args[0] = android.graphics.Color.TRANSPARENT
-                    }
-                }
-            })
-        )
     }
 
     fun scanLiveFooters() {
@@ -337,7 +311,7 @@ private class FloatingChatTopBarRuntime(
         walk(decor)
     }
 
-    private fun onFooterObserved(footer: View, talker: String? = null) {
+    private fun onFooterObserved(footer: View, talker: String? = null, deferApply: Boolean = false) {
         if (!active) return
         if (talker == null) {
             footerTalkers.putIfAbsent(footer, null)
@@ -355,7 +329,7 @@ private class FloatingChatTopBarRuntime(
                 }
             }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (!deferApply && Looper.myLooper() == Looper.getMainLooper()) {
             runOnMain()
         } else {
             mainHandler.post(runOnMain)
@@ -402,8 +376,12 @@ private class FloatingChatTopBarRuntime(
         footerTalkers.remove(footer)
         val listener = synchronized(detachListeners) { detachListeners.remove(footer) }
         if (listener != null) footer.removeOnAttachStateChangeListener(listener)
-        val controller = synchronized(controllers) { controllers.remove(footer) }
-        controller?.destroy()
+        val controller = synchronized(controllers) { controllers.remove(footer) } ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            controller.destroy(deferViewRemoval = true)
+        } else {
+            mainHandler.post { controller.destroy(deferViewRemoval = false) }
+        }
     }
 
     private fun isViewOwnedByActivity(view: View, activity: Activity): Boolean {

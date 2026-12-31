@@ -231,10 +231,10 @@ private class MessageBubbleRenderer(
         val customTextColorActive = textColorPrefs.getBoolean(
             MessageTextColorSettings.KEY_ENABLE,
             MessageTextColorSettings.DEFAULT_ENABLE
-        ) && (messageType?.let(WeChatMessageTypes::isText) == true ||
+        ) && (messageType?.let(WeChatMessageTypes::isChatText) == true ||
             messageType?.let(WeChatMessageTypes::isVoice) == true || isGroupSolitaireMessage ||
             isQuoteMessage || isChatRecordMessage(messageType, messageContent) ||
-            (messageType != null && messageType in VOIP_MESSAGE_TYPES))
+            messageType?.let(WeChatMessageTypes::isVoip) == true)
         val autoTextContrast = kind != MessageBubbleKind.GENERAL || !customTextColorActive
         val associatedTextTargets = if (messageType?.let(WeChatMessageTypes::isVoice) == true) {
             resolveVoiceTextTargets(root, state.nativeHolder)
@@ -242,10 +242,7 @@ private class MessageBubbleRenderer(
             emptyList()
         }
         val useLiquidGlass = liquidGlassConfig.enabled &&
-            (kind == MessageBubbleKind.GENERAL ||
-                kind == MessageBubbleKind.SYSTEM ||
-                kind == MessageBubbleKind.RED_PACKET ||
-                kind == MessageBubbleKind.TRANSFER)
+            (kind == MessageBubbleKind.GENERAL || kind == MessageBubbleKind.SYSTEM)
         var associatedTextBound = false
         val applied = ArrayList<View>(targets.size)
         targets.forEach { target ->
@@ -269,12 +266,7 @@ private class MessageBubbleRenderer(
                     drawable = drawable,
                     recommendedTextColor = recommendedColor,
                     additionalTextTargets = additionalTextTargets,
-                    liquidGlassElevationDp = when {
-                        // 语音气泡的玻璃目标是独立兄弟层；提 elevation 会盖住时长标注 bkl，导致秒数消失。
-                        messageType == VOICE_MESSAGE_TYPE -> 0f
-                        kind == MessageBubbleKind.SYSTEM -> 2.0f
-                        else -> 3.5f
-                    },
+                    liquidGlassElevationDp = if (kind == MessageBubbleKind.SYSTEM) 2.0f else 3.5f,
                     liquidGlassDarkMode = darkMode
                 )
             } else if (imageBubbleEnabled) {
@@ -470,10 +462,10 @@ private class MessageBubbleRenderer(
         isSystemMessage: Boolean
     ): Boolean {
         if (messageType == null) return false
-        if (WeChatMessageTypes.isText(messageType) ||
+        if (WeChatMessageTypes.isChatText(messageType) ||
             WeChatMessageTypes.isVoice(messageType) ||
             isSystemMessage ||
-            messageType in VOIP_MESSAGE_TYPES
+            WeChatMessageTypes.isVoip(messageType)
         ) {
             return true
         }
@@ -540,15 +532,7 @@ private class MessageBubbleRenderer(
         }
         val clickArea = findHolderView(holder, "clickArea", holderClickAreaFieldCache)
             ?.takeIf { isBubbleCandidate(it, root) }
-        if (clickArea != null) {
-            if (messageType == VOICE_MESSAGE_TYPE) {
-                val voiceText = resolveVoiceTextBubbleTarget(root, holder)
-                if (voiceText != null && voiceText !== clickArea) {
-                    return listOf(clickArea, voiceText)
-                }
-            }
-            return listOf(clickArea)
-        }
+        if (clickArea != null) return listOf(clickArea)
 
         val holderViews = holderViewsById(holder)
         val specialized = LinkedHashSet<View>()
@@ -662,19 +646,6 @@ private class MessageBubbleRenderer(
         val view = holderViewsById(holder)[textViewId] ?: root.findViewById(textViewId) ?: return emptyList()
         if (!isViewWithinRoot(view, root)) return emptyList()
         return textTarget(view)?.let(::listOf).orEmpty()
-    }
-
-    /**
-     * 语音转文字面板复用文本气泡视图；仅在它实际显示且带背景时也应用液态玻璃，
-     * 普通语音消息保持只处理语音气泡本身。
-     */
-    private fun resolveVoiceTextBubbleTarget(root: View, holder: Any?): View? {
-        val textViewId = bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE] ?: return null
-        val view = holderViewsById(holder)[textViewId] ?: root.findViewById(textViewId) ?: return null
-        if (view.visibility != View.VISIBLE) return null
-        if (!isViewWithinRoot(view, root)) return null
-        if (readVisibleText(view).isBlank()) return null
-        return view
     }
 
     private fun readVisibleText(view: View): String {
@@ -1307,7 +1278,6 @@ private class MessageBubbleRenderer(
         const val CACHE_ADAPTER_BIND = "adapter_bind"
         const val VOICE_MESSAGE_TYPE = 34
         const val MIN_TEXT_CONTRAST = 4.5
-        val VOIP_MESSAGE_TYPES = setOf(50, 1000052, 1000053)
         val RED_PACKET_TYPE_PATTERN = Regex("<type>\\s*2001\\s*</type>")
         val TRANSFER_TYPE_PATTERN = Regex("<type>\\s*(2000|2011)\\s*</type>")
         val QUOTE_TYPE_PATTERN = Regex("<type>\\s*57\\s*</type>", RegexOption.IGNORE_CASE)
