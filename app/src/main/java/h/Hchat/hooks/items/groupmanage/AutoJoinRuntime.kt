@@ -138,8 +138,9 @@ internal object AutoJoinRuntime {
                 return
             }
             val resolved = resolve(message, invite) ?: return
-            if (!invite.matchesResolvedUrl(resolved)) {
-                HLog.e("$TAG 微信返回的地址与原邀请不匹配")
+            val problem = invite.resolvedUrlProblem(resolved)
+            if (problem != null) {
+                HLog.e("$TAG 微信返回的确认地址校验失败：$problem")
                 return
             }
             if (!matchesStored(message, invite, wait = false) || !current(message)) return
