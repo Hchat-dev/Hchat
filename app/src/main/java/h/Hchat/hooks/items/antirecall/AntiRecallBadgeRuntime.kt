@@ -40,7 +40,7 @@ import org.luckypray.dexkit.query.matchers.MethodMatcher
  *
  * 绘制和位置算法参考 WXRecall102 的 RecallBadge / BadgePosition：
  * - 用 row.getOverlay() 绘制 Drawable，不替换微信视图的 tag、点击事件或子视图布局；
- * - 自己发送的消息固定放在气泡下方右对齐；
+ * - 自己发送的消息优先放在气泡左侧底部，左侧放不下时才改放气泡下方右对齐；
  * - 对方消息优先放在气泡右侧底部，右侧空间不足时改放气泡下方；
  * - 下方放不下时临时增加聊天行底部 padding，滚出/回收/切换提示方式时恢复；
  * - 目标气泡优先取 row.tag 对应的真实 holder 的 getMainContainerView()，避免 hook 参数中的
@@ -669,6 +669,7 @@ internal object AntiRecallBadgeRuntime {
             fun place(
                 rowWidth: Int,
                 rowHeight: Int,
+                left: Int,
                 right: Int,
                 bottom: Int,
                 width: Int,
@@ -676,8 +677,13 @@ internal object AntiRecallBadgeRuntime {
                 gap: Int,
                 sent: Boolean
             ): BadgePosition {
-                val below = sent || right + width + 2 * gap > rowWidth
-                val rawX = if (below) right - width else right + gap
+                val leftX = left - gap - width
+                val below = if (sent) leftX < 0 else right + width + 2 * gap > rowWidth
+                val rawX = when {
+                    below -> right - width
+                    sent -> leftX
+                    else -> right + gap
+                }
                 val rawY = if (below) bottom + gap else bottom - height
                 val x = rawX.coerceIn(0, (rowWidth - width).coerceAtLeast(0))
                 val y = rawY.coerceIn(0, (rowHeight - height).coerceAtLeast(0))
@@ -807,7 +813,7 @@ internal object AntiRecallBadgeRuntime {
                 setBounds(0, 0, 0, 0)
                 return
             }
-            // 预留头像列；自己发送的气泡始终在气泡下方右对齐，避免短气泡放不下时压住头像/气泡。
+            // 自己发送的消息优先放在气泡左侧底部；左侧空间不足时才回退到气泡下方右对齐。
             val width: Int
             if (iconMode) {
                 width = iconSize
@@ -819,7 +825,7 @@ internal object AntiRecallBadgeRuntime {
                 width = Math.ceil(text.measureText(visible).toDouble()).toInt() + 2 * gap
             }
             val position = BadgePosition.place(
-                row.width, row.height, box.right, box.bottom,
+                row.width, row.height, box.left, box.right, box.bottom,
                 width, height, gap, sent
             )
             if (row.paddingBottom == originalBottom + extra) {
