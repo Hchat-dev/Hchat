@@ -389,7 +389,17 @@ private class QuickToolbarRuntime(
         cancelFooterRefreshes(footer)
         iconRetryCount.remove(footer)
         val overlay = synchronized(overlays) { overlays.remove(footer) }
-        overlay?.destroy()
+        if (overlay != null) {
+            // onViewDetachedFromWindow 可能发生在父容器 dispatchDetachedFromWindow 遍历期间；
+            // overlay 挂在 ChatFooter 的祖先容器上，此时立即 removeView 会把父容器正在遍历的
+            // 子视图数组改出空槽，触发 ViewGroup.dispatchDetachedFromWindow 的 NullPointerException。
+            // 与悬浮聊天顶栏/底栏一致，detach 路径延迟到下一轮主线程消息再移除 overlay。
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                overlay.destroy(deferViewRemoval = true)
+            } else {
+                mainHandler.post { overlay.destroy(deferViewRemoval = false) }
+            }
+        }
     }
 
     private fun refreshForAppPanel(panel: Any, delaysMs: List<Long>) {
