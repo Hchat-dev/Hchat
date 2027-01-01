@@ -14,6 +14,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * message 表变更监听 API。
  */
 public final class WeChatMessageChangeApi {
+    private static final String[] REQUIRED_INSERT_COLUMNS = {
+            "msgSvrId", "type", "status", "isSend", "createTime", "talker", "content"
+    };
+
     public interface Logger {
         void log(String message);
     }
@@ -147,26 +151,43 @@ public final class WeChatMessageChangeApi {
     }
 
     private WeChatMessage resolveMessage(DatabaseChange change) {
+        if (change == null || change.isDelete()) return null;
         long msgId = resolveMsgId(change);
+        // INSERT 的 ContentValues 已包含完整核心字段时直接构造事件，避免刚写完又同步 SELECT 一次。
+        if (change.isInsert() && msgId > 0 && hasCompleteInsertValues(change.values)) {
+            return messageFromValues(msgId, change.values);
+        }
         if (msgId > 0 && messageStoreApi != null) {
-            WeChatMessage stored = messageStoreApi.getMessageById(msgId);
+            WeChatMessage stored = messageStoreApi.getMessageByIdInTable(change.table, msgId);
             if (stored != null) return stored;
         }
         if (change.values == null) return null;
+        return messageFromValues(msgId, change.values);
+    }
+
+    private static boolean hasCompleteInsertValues(ContentValues values) {
+        if (values == null) return false;
+        for (String key : REQUIRED_INSERT_COLUMNS) {
+            if (!values.containsKey(key) || values.get(key) == null) return false;
+        }
+        return true;
+    }
+
+    private WeChatMessage messageFromValues(long msgId, ContentValues values) {
         return new WeChatMessage(
                 msgId,
-                longValue(change.values, "msgSvrId"),
-                intValue(change.values, "type"),
-                intValue(change.values, "status"),
-                intValue(change.values, "isSend"),
-                longValue(change.values, "createTime"),
-                str(change.values, "talker"),
-                str(change.values, "content"),
-                str(change.values, "imgPath"),
-                str(change.values, "reserved"),
-                str(change.values, "transContent"),
-                intValue(change.values, "flag"),
-                str(change.values, "msgSource"),
+                longValue(values, "msgSvrId"),
+                intValue(values, "type"),
+                intValue(values, "status"),
+                intValue(values, "isSend"),
+                longValue(values, "createTime"),
+                str(values, "talker"),
+                str(values, "content"),
+                str(values, "imgPath"),
+                str(values, "reserved"),
+                str(values, "transContent"),
+                intValue(values, "flag"),
+                str(values, "msgSource"),
                 selfWxId());
     }
 

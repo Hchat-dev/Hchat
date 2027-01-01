@@ -133,7 +133,9 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
                     LinkParseWriteGate.observe(
                         result = (result as? Number)?.toInt(),
                         capture = capture,
-                        lookup = { id -> WeChatApis.message().store()?.getMessageById(id) },
+                        lookup = { id, talker ->
+                            WeChatApis.message().store()?.getMessageByIdInTalkerTable(talker, id)
+                        },
                         accept = ::handleMessage,
                         onError = { HLog.e("[Hchat:LinkParse] 消息写入观察失败") }
                     )

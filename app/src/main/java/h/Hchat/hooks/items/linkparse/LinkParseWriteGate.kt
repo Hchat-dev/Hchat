@@ -17,7 +17,7 @@ internal object LinkParseWriteGate {
     fun observe(
         result: Int?,
         capture: Capture?,
-        lookup: (Long) -> WeChatMessage?,
+        lookup: (Long, String) -> WeChatMessage?,
         accept: (WeChatMessage) -> Unit,
         onError: () -> Unit
     ) {
@@ -29,7 +29,7 @@ internal object LinkParseWriteGate {
             if (status?.toInt() != 2 || sent?.toInt() != 1) return
             val talker = KavaReflector.findFieldRecursive(native.javaClass, "field_talker")?.get(native) as? String
             if (talker.isNullOrBlank()) return
-            val message = lookup(capture.id) ?: return
+            val message = lookup(capture.id, talker) ?: return
             if (!message.isOutgoing() || message.status != 2 || message.msgId != capture.id || message.talker != talker) return
             accept(message)
         } catch (_: Throwable) {

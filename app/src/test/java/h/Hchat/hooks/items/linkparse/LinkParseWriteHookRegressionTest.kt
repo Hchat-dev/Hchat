@@ -35,8 +35,8 @@ class LinkParseWriteHookRegressionTest {
         var observerErrors = 0
         val accept: (WeChatMessage) -> Unit = { if (claims.claim("filehelper:${it.msgId}", Long.MAX_VALUE, 1)) accepted++ }
         val hostResult = Host().write(42L, native, true)
-        LinkParseWriteGate.observe(hostResult, capture, { id -> lookups++; msg(id) }, accept, { observerErrors++ })
-        LinkParseWriteGate.observe(hostResult, capture, { id -> lookups++; msg(id) }, accept, { observerErrors++ })
+        LinkParseWriteGate.observe(hostResult, capture, { id, _ -> lookups++; msg(id) }, accept, { observerErrors++ })
+        LinkParseWriteGate.observe(hostResult, capture, { id, _ -> lookups++; msg(id) }, accept, { observerErrors++ })
         assertEquals(1, hostResult)
         assertEquals(2, lookups)
         assertEquals(1, accepted)
@@ -49,7 +49,7 @@ class LinkParseWriteHookRegressionTest {
         val capture = LinkParseWriteGate.capture(true, arrayOf<Any?>(42L, native, true))
         var lookups = 0
         var accepted = 0
-        val lookup: (Long) -> WeChatMessage? = { lookups++; msg(it) }
+        val lookup: (Long, String) -> WeChatMessage? = { id, _ -> lookups++; msg(id) }
         val accept: (WeChatMessage) -> Unit = { accepted++ }
         LinkParseWriteGate.observe(1, disabled, lookup, accept, {})
         LinkParseWriteGate.observe(0, capture, lookup, accept, {})
@@ -62,14 +62,14 @@ class LinkParseWriteHookRegressionTest {
     @Test fun observerErrorsAreContainedAndHostExceptionsStillPropagate() {
         val capture = LinkParseWriteGate.capture(true, arrayOf<Any?>(42L, Native(2, 1), true))!!
         var errorCount = 0
-        LinkParseWriteGate.observe(1, capture, { throw IllegalStateException("lookup") }, { fail("must not accept") }, { errorCount++ })
+        LinkParseWriteGate.observe(1, capture, { _, _ -> throw IllegalStateException("lookup") }, { fail("must not accept") }, { errorCount++ })
         assertEquals(1, errorCount)
 
         val error = IllegalStateException("host failure")
         try {
             val hostCall: () -> Int = { throw error }
             val result = hostCall()
-            LinkParseWriteGate.observe(result, capture, { fail("lookup must not occur"); null }, { fail("must not accept") }, { fail("host exception is not observer error") })
+            LinkParseWriteGate.observe(result, capture, { _, _ -> fail("lookup must not occur"); null }, { fail("must not accept") }, { fail("host exception is not observer error") })
             fail("host error must propagate")
         } catch (actual: IllegalStateException) {
             // The host method's own exception remains visible to its caller.

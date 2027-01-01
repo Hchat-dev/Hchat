@@ -14,20 +14,22 @@ class LinkParseWriteGateTest {
     @Test fun onlyConfirmedOwnRowIsForwardedAndMissingDataFailsClosed() {
         var count = 0
         val accept: (WeChatMessage) -> Unit = { count++ }
-        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { message() }, accept, {})
+        var lookedUpTalker = ""
+        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { _, talker -> lookedUpTalker = talker; message() }, accept, {})
         assertEquals(1, count)
-        LinkParseWriteGate.observe(1, capture(12, Native(5, 1)), { message() }, accept, {})
-        LinkParseWriteGate.observe(1, capture(12, Native(2, 0)), { message() }, accept, {})
-        LinkParseWriteGate.observe(1, capture(0, Native(2, 1)), { message() }, accept, {})
-        LinkParseWriteGate.observe(1, capture(12, Missing()), { message() }, accept, {})
-        LinkParseWriteGate.observe(1, capture(12, Native(2, 1, "")), { message() }, accept, {})
-        LinkParseWriteGate.observe(1, capture(12, Native(2, 1, "another-chat")), { message() }, accept, {})
-        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { null }, accept, {})
-        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { message(id = 13) }, accept, {})
-        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { message(status = 5) }, accept, {})
-        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { message(send = 0) }, accept, {})
-        LinkParseWriteGate.observe(0, capture(12, Native(2, 1)), { message() }, accept, {})
-        LinkParseWriteGate.observe(null, capture(12, Native(2, 1)), { message() }, accept, {})
+        assertEquals("filehelper", lookedUpTalker)
+        LinkParseWriteGate.observe(1, capture(12, Native(5, 1)), { _, _ -> message() }, accept, {})
+        LinkParseWriteGate.observe(1, capture(12, Native(2, 0)), { _, _ -> message() }, accept, {})
+        LinkParseWriteGate.observe(1, capture(0, Native(2, 1)), { _, _ -> message() }, accept, {})
+        LinkParseWriteGate.observe(1, capture(12, Missing()), { _, _ -> message() }, accept, {})
+        LinkParseWriteGate.observe(1, capture(12, Native(2, 1, "")), { _, _ -> message() }, accept, {})
+        LinkParseWriteGate.observe(1, capture(12, Native(2, 1, "another-chat")), { _, _ -> message() }, accept, {})
+        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { _, _ -> null }, accept, {})
+        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { _, _ -> message(id = 13) }, accept, {})
+        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { _, _ -> message(status = 5) }, accept, {})
+        LinkParseWriteGate.observe(1, capture(12, Native(2, 1)), { _, _ -> message(send = 0) }, accept, {})
+        LinkParseWriteGate.observe(0, capture(12, Native(2, 1)), { _, _ -> message() }, accept, {})
+        LinkParseWriteGate.observe(null, capture(12, Native(2, 1)), { _, _ -> message() }, accept, {})
         assertEquals(1, count)
     }
 }

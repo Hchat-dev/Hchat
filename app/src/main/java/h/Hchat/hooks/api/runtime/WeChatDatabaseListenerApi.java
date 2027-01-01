@@ -402,7 +402,7 @@ public final class WeChatDatabaseListenerApi {
         try {
             byte[] bytes = values.getAsByteArray("lvbuffer");
             if (bytes != null && bytes.length > 0) {
-                String source = extractMsgSource(new String(bytes, StandardCharsets.UTF_8));
+                String source = extractMsgSourceFromBytes(bytes);
                 if (!TextUtils.isEmpty(source)) return source;
             }
         } catch (Throwable ignored) {
@@ -413,6 +413,38 @@ public final class WeChatDatabaseListenerApi {
         } catch (Throwable ignored) {
             return "";
         }
+    }
+
+    private String extractMsgSourceFromBytes(byte[] bytes) {
+        int start = indexOfAsciiIgnoreCase(bytes, 0, "<msgsource");
+        if (start < 0) return "";
+        String closing = "</msgsource>";
+        int end = indexOfAsciiIgnoreCase(bytes, start, closing);
+        if (end < 0) return "";
+        int endExclusive = Math.min(bytes.length, end + closing.length());
+        try {
+            return new String(bytes, start, endExclusive - start, StandardCharsets.UTF_8).trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private int indexOfAsciiIgnoreCase(byte[] bytes, int from, String needle) {
+        int needleLength = needle.length();
+        if (needleLength == 0) return from;
+        int max = bytes.length - needleLength;
+        for (int index = Math.max(0, from); index <= max; index++) {
+            int matched = 0;
+            for (; matched < needleLength; matched++) {
+                int actual = bytes[index + matched] & 0xFF;
+                int expected = needle.charAt(matched);
+                if (actual >= 'a' && actual <= 'z') actual -= 32;
+                if (expected >= 'a' && expected <= 'z') expected -= 32;
+                if (actual != expected) break;
+            }
+            if (matched == needleLength) return index;
+        }
+        return -1;
     }
 
     private String contentValueString(ContentValues values, String key) {
